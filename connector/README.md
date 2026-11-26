@@ -1,0 +1,66 @@
+# connector — WorkBuddy Connector 市场上架包
+
+这个目录是 **给 WorkBuddy 开放平台审核用的**，不随 npm 包分发（`package.json` 的 `files` 不含它）。
+规范原文：<https://open.workbuddy.cn/docs/connector>
+
+## 目录结构
+
+| 文件 | 作用 |
+| :--- | :--- |
+| `connector-meta.json` | 市场展示元信息：名称 / 中英描述 / 示例 / `source`（唯一 ID）/ 最低客户端版本 |
+| `mcp.json` | 连接参数：`npx -y agent-ex-mcp@<version>`，声明托管 Node 运行时（`node:sqlite` 要求 ≥22.5） |
+| `icon.svg` | 市场图标 |
+| `skills/agent-ex-dispatch/` | **软链到仓库根 `skills/agent-ex-dispatch`** —— 只存一份，改 skill 不用改两处；`zip` 会跟随软链打进包 |
+
+- 没有 `auth_mode`：本连接器不需要任何平台侧凭证（模型密钥留在用户自己的 `$AGENT_EX_HOME/.env`，不该进上架包）。
+- 没有 `token-schema.json`：同理，`AGENT_EX_HOME` 走默认 `~/.agent-ex`，不需要用户填。
+
+## 上架前已解决 / 仍需在文案里说清
+
+1. ✅ **裸 ENOENT 已修**（原先实测：`ENOENT: no such file or directory, open '~/.agent-ex/config.json'`）。
+   现在全新环境的 `agent_ex_submit` 返回结构化对象，`isError` 不再是裸异常：
+   ```json
+   { "error": "...", "error_code": "not_initialized",
+     "next_command": "npx agent-ex-mcp@0.6.0 init",
+     "download_hint": "... --download-opencode ..." }
+   ```
+   `download_hint` 是随 `not_initialized` 一起返回的通用提示（不是探测结果——此时还读不到 config，
+   无从判断有没有 CLI），所以它的措辞是「如果没有装 CLI，就加这个 flag」。
+2. ⚠️ **首次使用需要一条 setup 命令**（**这是唯一剩下的产品口径，不是代码阻塞项**）：
+   连接器不是「点完即用」——干净机器上仍需跑一次 `init`（写 `config.json` + 装/选 agent CLI）。
+   这条路已做到**零终端**：`skills/agent-ex-dispatch/SKILL.md` 里写了
+   「收到 `not_initialized` → 先问用户 → 代跑 `init --yes --download-opencode`」。
+   市场描述与 FAQ 必须提这一句，否则用户会以为连上就能派单。
+3. **安全口径要提前想好怎么解释**：本连接器的能力是「在本机拉起 CLI agent 并跳过权限确认」（claude `--dangerously-skip-permissions` / opencode `--auto`），必然会被问「是否高危系统操作」。准备好一段说明：worker 只能通过 `profile.path_dirs` 拿到受控 PATH、环境不继承 shell、数据目录 `$AGENT_EX_HOME` 权限 600、模型密钥只在用户本机 `.env`。
+4. **审核一定会问「是否下载并执行第三方二进制」**：答案是**会**，条件如下，逐条可举证：
+   - 只在用户显式同意时（交互 `y/N` 默认 **N**；非交互必须带 `--download-opencode`，`--yes` 单独跑**不下载**）；
+   - 来源 npm 官方包 `opencode-ai`，**MIT** 许可，**版本固定**为本版 agent-ex 校准过的版本（`src/opencode-runtime.ts` 的 `OPENCODE_VERSION`），不用 `@latest`；
+   - 装完跑一次 `--version` 校验，写版本戳 `.version`；不匹配按失败处理，不留半成品配置；
+   - 装在 `$AGENT_EX_HOME/runtime/` 内，不碰系统路径、不写全局环境。
+5. **隐私必须写进市场文案**：走 zen 免费池时，任务 prompt 与 worker 读到的文件内容会发往 `opencode.ai`；免费池会轮换、可能 429（任务落 `failed` 并给出可读原因，不是挂住）。
+
+## 提交流程
+
+1. 在 <https://open.workbuddy.cn> 入驻 → 完成开发者/企业资质认证。
+2. 创建「连接器」类型资产（选 MCP 方案），把本目录内容填进去 / 上传。
+3. 对照开放平台的「提交检查清单」自查（`connector-meta.json` 字段完整、中英双语、无真实密钥、`runtime` 用到 v5.0.0 字段已声明 `minWorkbuddyVersion`）。
+4. 提交审核 → 通过后资产转「待发布」→ 点发布，即可在 WorkBuddy 连接器市场搜到。
+
+> 平台未公开审核时长与提交表单直链，走开放平台控制台即可；文档只写了「打包提交至 WorkBuddy 团队审核」。
+
+## 版本与打包
+
+发新版时三处必须同步（`tests/connector-package.test.ts` 会拦漏改）：
+
+```
+package.json version  →  connector-meta.json 的 version
+                      →  mcp.json 的 args: "agent-ex-mcp@<version>"
+```
+
+打包：
+
+```bash
+cd connector && zip -qr ../agent-ex-connector-$(node -p "require('../package.json').version").zip . -x '*.DS_Store'
+```
+
+`*.zip` 已在 `.gitignore` 中。

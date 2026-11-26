@@ -1,0 +1,21 @@
+{
+  "name": "Agent Ex",
+  "name_zh": "Agent Ex 后台派单",
+  "name_en": "Agent Ex",
+  "description": "Dispatch coding tasks to background coding agents and collect their reports.",
+  "description_zh": "把编码任务派给后台的 Claude Code / OpenCode 独立执行，不阻塞当前对话，完成后取回报告。",
+  "description_en": "Dispatch coding tasks to background Claude Code / OpenCode agents, then collect their reports.",
+  "source": "agent-ex",
+  "version": "0.6.0",
+  "examples_zh": [
+    "把「修掉 lint 报警并跑通测试」派给后台 worker，跑完把报告贴回来",
+    "同时派 3 个只读调研任务，各自在独立项目目录里找答案",
+    "刚才派出去的任务跑到哪了？需要我补信息就先停下来问我"
+  ],
+  "examples_en": [
+    "Dispatch \"fix the lint warnings and make the tests pass\" to a background worker and paste the report back",
+    "Dispatch three read-only research tasks in parallel, each in its own project directory",
+    "How far along are the tasks I dispatched? Stop and ask me if you need more input"
+  ],
+  "minWorkbuddyVersion": "5.0.0"
+}

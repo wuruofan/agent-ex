@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "agent-ex": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "agent-ex-mcp@0.6.0"],
+      "runtime": {
+        "type": "node",
+        "version": ">=22.5.0"
+      }
+    }
+  }
+}
