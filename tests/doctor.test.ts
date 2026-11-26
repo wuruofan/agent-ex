@@ -1,9 +1,10 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, statSync, chmodSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
 import { doctor, applyFixes, scanNotifyFailures, taskIdTimeMs, NOTIFY_HISTORY_DAYS, classifyKeyword, FEISHU_ERRORS } from "../src/doctor.js";
 import { TOOLCHAIN_BINS, WORKER_SYSTEM_PATH_DIRS } from "../src/agent-env.js";
+import { OPENCODE_VERSION, opencodeBinPath, opencodeRuntimeDir } from "../src/opencode-runtime.js";
 import { BRAND } from "../src/brand.js";
 
 let home: string;
@@ -877,5 +878,89 @@ describe("doctor —— profile 的 cost 档位（D4/D7）", () => {
     });
     const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
     expect(r.findings.some((x) => x.title.includes('declares cost "free"'))).toBe(false);
+  });
+});
+
+/**
+ * 自举 runtime 的版本戳：doctor 只读 `<home>/runtime/opencode/.version`，不 spawn。
+ *
+ * 判据刻意是**文件**而不是 `<bin> --version`：collectConfigIssues 是同步纯函数、零 I/O，
+ * 版本校准一旦写进去，每次 loadConfig 都要起一个子进程。而 bootstrap 写进 .version 的
+ * 就是 `--version` 的实际输出 —— 同一个事实不必问两遍。
+ */
+describe("doctor: 自举 opencode 的版本戳", () => {
+  /** 造一个"像 bootstrap 产出"的 runtime 目录。 */
+  function writeRuntime(opts: { bin?: boolean; version?: string } = {}): void {
+    const bin = opencodeBinPath(home);
+    mkdirSync(dirname(bin), { recursive: true });
+    if (opts.bin !== false) {
+      writeFileSync(bin, "#!/bin/sh\n");
+      // 必须可执行：collectConfigIssues 会判 `bin` 是否 usable（不只是存在），
+      // 0644 的占位文件会被报成 error，把「版本戳」用例的背景噪音变成红灯。
+      chmodSync(bin, 0o755);
+    }
+    const dir = opencodeRuntimeDir(home);
+    if (opts.version !== undefined) writeFileSync(join(dir, ".version"), `${opts.version}\n`);
+  }
+
+  /** config 里有一个 executor 指向自举路径（profile 仍走 claude ⇒ 不触发 6c 的模型预检）。 */
+  function writeCfgPointingAtRuntime(): void {
+    writeCfg(baseCfg({ executors: { claude: { bin: "/bin/ls" }, opencode: { bin: opencodeBinPath(home) } } }));
+    // webhook 占位符必须有真实变量，否则「Webhook URL is not set」这条 error 会掩盖本段要测的东西
+    writeFileSync(join(home, ".env"), "FEISHU_WEBHOOK_URL=https://open.feishu.cn/hook/test\n");
+  }
+
+  const bootFindings = (r: Awaited<ReturnType<typeof doctor>>) =>
+    r.findings.filter((f) => /bootstrapped opencode/i.test(f.title));
+
+  it("版本戳与本版一致 ⇒ 一条 ok", async () => {
+    writeRuntime({ version: OPENCODE_VERSION });
+    writeCfgPointingAtRuntime();
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const f = bootFindings(r);
+    expect(f).toHaveLength(1);
+    expect(f[0].severity).toBe("ok");
+    expect(f[0].title).toContain(OPENCODE_VERSION);
+    expect(r.ok).toBe(true);
+  });
+
+  it("bin 在但没有版本戳 ⇒ warn，并给出可复制的重装命令", async () => {
+    writeRuntime({});
+    writeCfgPointingAtRuntime();
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const f = bootFindings(r);
+    expect(f).toHaveLength(1);
+    expect(f[0].severity).toBe("warn");
+    expect(f[0].title).toMatch(/no version stamp/i);
+    expect(f[0].fix).toContain("agent-ex init");
+  });
+
+  it("版本戳偏离本版 ⇒ warn，两个版本号都要出现（否则用户不知道该往哪边对齐）", async () => {
+    writeRuntime({ version: "9.9.9" });
+    writeCfgPointingAtRuntime();
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const f = bootFindings(r);
+    expect(f).toHaveLength(1);
+    expect(f[0].severity).toBe("warn");
+    expect(f[0].title).toContain("9.9.9");
+    expect(f[0].title).toContain(OPENCODE_VERSION);
+    // 偏离不是坏掉：warn 不该把体检变红灯
+    expect(r.ok).toBe(true);
+  });
+
+  it("bin 丢了但 config 还指着它 ⇒ warn（这是会真的起不来的一种）", async () => {
+    writeRuntime({ bin: false, version: OPENCODE_VERSION });
+    writeCfgPointingAtRuntime();
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const f = bootFindings(r);
+    expect(f).toHaveLength(1);
+    expect(f[0].severity).toBe("warn");
+    expect(f[0].title).toMatch(/binary is gone/i);
+  });
+
+  it("用户自己装的 opencode（bin 不在 runtime 下）⇒ 不产出自举相关的 finding", async () => {
+    writeCfg(baseCfg({ executors: { claude: { bin: "/bin/ls" }, opencode: { bin: "/usr/local/bin/opencode" } } }));
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    expect(bootFindings(r)).toHaveLength(0);
   });
 });

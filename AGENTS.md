@@ -36,6 +36,8 @@
   - `config.ts` — 配置校验的**单一真相源**（`collectConfigIssues`）
   - `config-cmd.ts` — `config` / `profile` 子命令的纯函数
   - `init.ts` — 交互式向导 · `doctor.ts` — 体检 · `zen-free.ts` — zen 免费模型动态解析
+  - `bootstrap.ts` — 下载 opencode 到 `$AGENT_EX_HOME/runtime/`（**只允许动态 import**，持有 `child_process`；守卫见 `tests/bootstrap.test.ts`）
+  - `opencode-runtime.ts` — 自举的版本常量（`OPENCODE_VERSION` / `OPENCODE_CALIBRATED`）、安装路径、读版本戳（零 `child_process`，doctor 静态依赖它）
 - `tests/` — Vitest；`integration.test.ts` 真起 runner 跑完整生命周期
 - `scripts/` — 构建与冒烟脚本
 - `docs/` — 文档（分工见「落点地图」）
@@ -68,6 +70,8 @@
 | MCP 工具（增/删/改名） | `tests/server-tools.test.ts` 的 6 工具断言、`scripts/smoke-stdio.mjs` 的 `PRODUCTION_TOOLS`、README×2 的「MCP tools」表 |
 | CLI 子命令 | `src/server.ts` 的 `USAGE`、`src/cli.ts` 的 usage、README×2 的「CLI commands」表 |
 | 内置 profile / `ZEN_FREE_PREFER` | `src/config-cmd.ts` 的 `BUILTIN_PROFILES`、`config.example.json` |
+| `OPENCODE_VERSION`（`src/opencode-runtime.ts`） | 先按该文件头注释的 bump 三步做实测（跑一次 `--format json`、存 fixture、把新版本加进 `OPENCODE_CALIBRATED`），再改常量；`tests/bootstrap.test.ts` 钉住「`CALIBRATED` 必含 `VERSION`」与「安装命令里不能出现 `@latest`」 |
+| `init` 的交互分支 / flags | `tests/init-e2e.test.ts` 的答案序列（新问题会让后续答案整体前移）、`src/server.ts` 的 `USAGE`、README×2 的 init 说明 |
 | profile 的 `cost` 字段 | `config.example.json` 的每个 profile、`docs/user-guide/configuration.md` 字段表、README×2 配置字段表 |
 | 品牌名（`BRAND`） | `config.example.json`、README（`tests/config.test.ts` 钉住——README 里必须出现 `"keyword": "agent-ex"`） |
 | MCP Registry 元数据 | `server.json` 的两个 `version` 与 `package.json` 同版本、`name` 与 `mcpName` 逐字一致、`packages[0].identifier` 是 npm 包名；发版时手动 bump 并走 Registry 收录（见 [`docs/release.md`](docs/release.md)）；`tests/config.test.ts` 钉住 |

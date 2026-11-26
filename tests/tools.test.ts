@@ -54,6 +54,23 @@ describe("submit", () => {
   it("rejects empty prompt", async () => {
     expect(await submit({ prompt: "  ", project_path: home })).toEqual({ error: "prompt is required" });
   });
+
+  it("tells the caller to run init when config.json is missing (never a raw ENOENT)", async () => {
+    rmSync(join(home, "config.json"));
+    const r = (await submit({ prompt: "hello", project_path: home })) as {
+      error: string;
+      error_code?: string;
+      next_command?: string;
+      download_hint?: string;
+    };
+    expect(r.error_code).toBe("not_initialized");
+    // 指向当前包版本，不是 @latest（连接器 pin 的是具体版本）
+    expect(r.next_command).toMatch(/^npx agent-ex-mcp@\d+\.\d+\.\d+ init$/);
+    expect(r.download_hint).toContain("--download-opencode");
+    expect(r.error).not.toContain("ENOENT");
+    // 没配置就不许起 runner
+    expect(mockedSpawn).not.toHaveBeenCalled();
+  });
   it("rejects bad timeout_sec", async () => {
     expect(await submit({ prompt: "x", project_path: home, timeout_sec: -1 })).toEqual({ error: "timeout_sec must be a positive integer" });
     expect(await submit({ prompt: "x", project_path: home, timeout_sec: 1.5 })).toEqual({ error: "timeout_sec must be a positive integer" });

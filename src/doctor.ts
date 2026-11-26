@@ -14,7 +14,7 @@
  * 就能过闸 —— 配置错了也可能长期"看起来正常"。因此验证必须用正文干净的自检卡（--send）。
  */
 import { readdirSync, readFileSync, writeFileSync, existsSync, chmodSync, statSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, sep } from "node:path";
 import { homedir } from "node:os";
 import { agentExHome, logsDir } from "./paths.js";
 import { BRAND } from "./brand.js";
@@ -31,6 +31,12 @@ import { buildFeishuCard, sendFeishuCard } from "./notifier.js";
 import { extractModelRef, checkModelLiveness, type RunImpl } from "./model-check.js";
 import { collectSkillIssues } from "./skill.js";
 import { workerPathDirs, which, TOOLCHAIN_BINS } from "./agent-env.js";
+import {
+  OPENCODE_VERSION,
+  opencodeRuntimeDir,
+  opencodeBinPath,
+  readOpencodeRuntimeVersion,
+} from "./opencode-runtime.js";
 
 export type Severity = "error" | "warn" | "info" | "ok";
 
@@ -649,6 +655,58 @@ export async function doctor(opts: { home?: string; userHome?: string; send?: bo
       detail: "It declared free, but the structured check does not confirm it (the executor is not opencode, or the model/small_model fields are not both the {model:zen-free} placeholder) — please confirm this profile really costs nothing.",
       fix: `agent-ex profile set ${name} cost metered`,
     });
+  }
+
+  // ---- 6b-3. 自举 runtime 的版本戳（**只读文件，不起子进程**）----
+  //
+  // 为什么不去问 `<bin> --version`：这段判据要能被所有场景复用，而 `collectConfigIssues`
+  // 是同步纯函数、零 I/O（所有写盘路径都消费它）——版本校准一旦写进那里，每次 loadConfig
+  // 都会起一个子进程。这里读 `.version` 就够了：bootstrap 装成功后写的**就是** `--version`
+  // 的实际输出，同一个事实不必再问一遍。
+  //
+  // 只判**自举产出的**那一个：用户自己装的 opencode 版本我们无从静态得知，而它也不受本版
+  // agent-ex 的安装策略约束（`parseEvent` 对未知事件返回 null，只会降级，不会崩）。
+  const rtDir = opencodeRuntimeDir(home);
+  const bootstrappedBins = Object.values(c.executors ?? {})
+    .map((e) => (e as { bin?: unknown } | undefined)?.bin)
+    .filter((b): b is string => typeof b === "string" && b.startsWith(rtDir + sep));
+
+  if (bootstrappedBins.length > 0) {
+    const stamp = readOpencodeRuntimeVersion(home);
+    const binPath = opencodeBinPath(home);
+    const binExists = existsSync(binPath);
+    // reinstall 提示要带完整命令：只说「重跑 init」会把人送到交互问答里
+    const reinstall = "agent-ex init --yes --download-opencode (reinstalls the pinned opencode)";
+
+    if (!binExists) {
+      findings.push({
+        severity: "warn",
+        title: "The bootstrapped opencode binary is gone",
+        detail: `${binPath} does not exist, but config.json still points an executor at it — every task on that executor will fail to spawn.`,
+        fix: reinstall,
+      });
+    } else if (stamp === null) {
+      findings.push({
+        severity: "warn",
+        title: "The bootstrapped opencode has no version stamp",
+        detail: `Found ${binPath} but no readable .version next to it, so this build cannot tell whether the installed opencode matches the one its event parser was calibrated against.`,
+        fix: reinstall,
+      });
+    } else if (stamp !== OPENCODE_VERSION) {
+      findings.push({
+        severity: "warn",
+        title: `The bootstrapped opencode is ${stamp}, but this agent-ex build expects ${OPENCODE_VERSION}`,
+        detail:
+          "The parser for `opencode run --format json` is calibrated against a specific version; an uncalibrated one usually still works, but unknown events are dropped silently — task reports can lose tool details without any error.",
+        fix: reinstall,
+      });
+    } else {
+      findings.push({
+        severity: "ok",
+        title: `The bootstrapped opencode matches this agent-ex build (${OPENCODE_VERSION})`,
+        detail: `${binPath}`,
+      });
+    }
   }
 
   // ---- 6c. 模型存活预检（动态证据，不进 collectConfigIssues）----

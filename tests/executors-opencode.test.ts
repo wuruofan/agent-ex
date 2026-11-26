@@ -100,3 +100,46 @@ describe("opencode executor", () => {
     expect(ex.buildCommand(bin, ["--auto"], "ses_abc")).toEqual([bin, "run", "--session", "ses_abc", "--format", "json", "--auto"]);
   });
 });
+
+/**
+ * v1.19.6 校准样本（2026-11-26 实测）。
+ *
+ * 为什么单独钉一份：`parseEvent` 原本只按 v1.18.33 校准（上面那份 fixture），而自举装的
+ * 是 1.19.6（`src/opencode-runtime.ts` 的 `OPENCODE_VERSION`）——事件字段若漂移，表现是
+ * **任务报告静默缺工具明细**（解析返回 null，不报错）。
+ *
+ * 这份样本是「一次真写文件的 run」的原始 stdout 裁剪：step_start → tool_use(write) →
+ * step_finish → step_start → text → step_finish。逐行比对过 1.18.33：顶层字段
+ * （part/sessionID/timestamp/type）与 part 内层字段同构，只多出解析器忽略的 `snapshot`。
+ */
+describe("opencode executor — v1.19.6 校准样本", () => {
+  const ex = getExecutor("opencode");
+  const l191 = readFileSync(join(here, "fixtures/opencode-events-1.19.6.jsonl"), "utf8").split("\n").filter(Boolean);
+
+  it("样本非空且覆盖 step_start / tool_use / text / step_finish", () => {
+    const types = l191.map((l) => JSON.parse(l).type);
+    expect(types).toEqual(["step_start", "tool_use", "step_finish", "step_start", "text", "step_finish"]);
+  });
+
+  it("step_start 仍带 sessionID", () => {
+    expect(ex.parseEvent(l191[0])?.sessionId).toBe("ses_sample0000001");
+  });
+
+  it("tool_use 的 filePath 仍从 part.state.input 取到（1.19.6 同构）", () => {
+    expect(ex.parseEvent(l191[1])?.toolUse).toEqual({ name: "write", file: "/tmp/probe.txt" });
+  });
+
+  it("text 仍是整段快照，作 assistantText", () => {
+    const ev = ex.parseEvent(l191[4]);
+    expect(ev?.assistantText).toBe("Done.");
+    expect(ev?.sessionId).toBe("ses_sample0000001");
+  });
+
+  it("step_finish 不产出 result（否则成功任务会被判成 failed）", () => {
+    for (const i of [2, 5]) {
+      const ev = ex.parseEvent(l191[i]);
+      expect(ev?.result).toBeUndefined();
+      expect(ev?.sessionId).toBe("ses_sample0000001");
+    }
+  });
+});

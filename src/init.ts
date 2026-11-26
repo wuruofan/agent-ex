@@ -26,6 +26,8 @@ import { MARK } from "./marks.js";
 // 工具链探测与 worker PATH 是同一件事的两面（agent-env.ts 是唯一真相源），
 // doctor 也消费它 —— 不在本文件里复制第二份。
 import { detectToolchainDirs, which } from "./agent-env.js";
+// 只取版本常量（零 child_process）—— `bootstrap.js` 才是那个必须动态 import 的模块
+import { OPENCODE_VERSION } from "./opencode-runtime.js";
 
 type RL = ReturnType<typeof createInterface>;
 
@@ -170,9 +172,12 @@ function maskSecret(v: string): string {
  * 返回解析到的真实值；undefined 表示跳过（保留占位符，不写 .env）。
  */
 async function collectSecret(
-  rl: RL,
+  rl: RL | undefined,
   opts: { label: string; varName: string; detect: boolean },
 ): Promise<string | undefined> {
+  // 非交互（--yes）下不采集任何密钥：留占位符 + 末尾的提醒，比把空串写进 .env 更好
+  // （空串会让运行时拿到一个"已配置但为空"的变量，报错点离真正原因更远）。
+  if (!rl) return undefined;
   const detected = opts.detect ? process.env[opts.varName] : undefined;
   if (detected) {
     // "Detected X = sk-abc…wxyz" 单独一行，问题另起一行 ⇒ 两件事都看得清
@@ -408,6 +413,18 @@ function timestampSuffix(): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+/**
+ * 自举结果的最小结构。
+ *
+ * 刻意不 import `bootstrap.js` 的类型：那是一个**只允许动态 import** 的模块（决策 E），
+ * 这里只声明 init 用得到的字段。结构兼容，不需要类型耦合。
+ */
+export type InstallOutcome =
+  | { ok: true; bin: string; version: string; reused: boolean }
+  | { ok: false; code: string; detail: string; attempts: { registry: string; tail: string }[] };
+
+export type InstallerFn = (opts: { home: string; onProgress?: (message: string) => void }) => Promise<InstallOutcome>;
+
 export interface InitOptions {
   /**
    * 探测 agent CLI 的实现（默认走 `command -v`）。
@@ -417,13 +434,107 @@ export interface InitOptions {
    * 开发机环境，测试就会变成"这台机器恰好装了 X"的巧合。
    */
   which?: (name: string) => string | null;
+  /**
+   * 自举实现（默认动态 import `bootstrap.js`）。注入是为了让测试**不联网、不落 174MB**。
+   */
+  installer?: InstallerFn;
+  /**
+   * 非交互模式（`--yes`）：所有选择取默认值、所有确认按 yes，不读 stdin。
+   *
+   * 唯一的例外是「要不要下载 opencode」——那必须由 `downloadOpencode` 显式开启，
+   * `--yes` 单独跑**不会**联网拉 174MB（见 spec D6）。
+   */
+  yes?: boolean;
+  /** 探测不到任何 CLI 时允许下载 opencode。 */
+  downloadOpencode?: boolean;
+}
+
+/**
+ * 零 CLI 时的兜底（spec §5.1）：问「要不要我们下 opencode」，成功则返回它的绝对路径。
+ *
+ * 返回 null = 走老路（用户自己装、手动输路径）。
+ *
+ * 三条硬边界：
+ *  - `--yes` 单独跑**不下载**：174MB 必须是显式决定（D6）；没有 `--download-opencode` 就
+ *    exit 2 并给出可复制的那条命令，而不是悄悄联网。
+ *  - 下载前必问一次 y/N，默认 **N**：这是用户可感知的外部动作（下载 + 之后执行第三方二进制）。
+ *  - 失败时打印每个源的 stderr 尾部：只说"失败了"等于让用户自己猜是网络、镜像还是权限。
+ */
+async function resolveMissingCli(d: {
+  askQ: (prompt: string, def?: string) => Promise<string>;
+  askYN: (prompt: string, defaultYes: boolean) => Promise<boolean>;
+  opts: InitOptions;
+  home: string;
+}): Promise<string | null> {
+  const installCommand = "npx agent-ex-mcp init --yes --download-opencode";
+
+  if (d.opts.yes && !d.opts.downloadOpencode) {
+    console.error(`${ansi.red(MARK.error)} No coding-agent CLI found (claude / opencode).`);
+    console.error(`  Install one, or let ${BRAND} download opencode ${OPENCODE_VERSION}:`);
+    console.error(`  ${ansi.cyan(installCommand)}`);
+    process.exit(2);
+  }
+
+  let proceed = d.opts.downloadOpencode === true;
+  if (!proceed) {
+    console.log(
+      [
+        "",
+        `No coding-agent CLI found (claude / opencode). ${BRAND} needs one to run tasks.`,
+        "",
+        `  1) Download opencode ${OPENCODE_VERSION} from npm (~174 MB, MIT licence) — free models, no API key  [default]`,
+        "  2) I'll install one myself — I'll enter its absolute path",
+        "  3) Quit",
+        "",
+      ].join("\n"),
+    );
+    const choice = (await d.askQ("Which?", "1")).trim();
+    if (choice === "3" || choice.toLowerCase() === "q") {
+      console.log("Aborted.");
+      process.exit(1);
+    }
+    if (choice !== "1") return null;
+    proceed = await d.askYN(
+      `Download opencode ${OPENCODE_VERSION} from npm (~174 MB, MIT licence, free models, no API key)?`,
+      false,
+    );
+    if (!proceed) return null;
+  }
+
+  // 默认实现才 import bootstrap —— 注入了 installer 的测试完全不会走这条链
+  const install: InstallerFn = d.opts.installer ?? (async (o) => (await import("./bootstrap.js")).ensureOpencode(o));
+  const res = await install({
+    home: d.home,
+    onProgress: (m) => console.log(`${ansi.dim(MARK.info)} ${m}`),
+  });
+
+  if (res.ok) {
+    const note = res.reused ? " (already installed)" : "";
+    console.log(`${ansi.green(MARK.ok)} opencode ${res.version}${note} at ${ansi.bold(res.bin)}\n`);
+    return res.bin;
+  }
+
+  console.error(`${ansi.red(MARK.error)} Could not install opencode: ${res.detail}`);
+  for (const a of res.attempts) {
+    console.error(`  ${ansi.dim(a.registry)}`);
+    if (a.tail) console.error(ansi.dim(a.tail.split("\n").map((l) => `    ${l}`).join("\n")));
+  }
+  console.error(`  ${ansi.dim("Retry:")} ${ansi.cyan(installCommand)}`);
+  process.exit(1);
 }
 
 export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts: InitOptions = {}): Promise<void> {
   const home = agentExHome();
   ensureRuntimeDirs();
   const cfgPath = join(home, "config.json");
-  const rl = createInterface({ input, output: process.stdout });
+  // 非交互（--yes）下**不建** readline：stdio 被管道接管时，一个活着的 Interface 会让进程
+  // 等一个永远不会来的 EOF。问答全部走下面的 askQ / askYN（它们直接返回默认值）。
+  const rl = opts.yes ? undefined : createInterface({ input, output: process.stdout });
+  const askQ = async (prompt: string, def?: string): Promise<string> => (rl ? ask(rl, prompt, def) : (def ?? ""));
+  // `--yes` 声称"对一切确认回答 yes"：若这里返回 def，`Continue? [N]` 会让非交互重跑直接
+  // abort，与 flag 的字面语义矛盾。
+  const askYN = async (prompt: string, defaultYes: boolean): Promise<boolean> =>
+    rl ? askYesNo(rl, prompt, defaultYes) : true;
 
   try {
     if (existsSync(cfgPath)) {
@@ -434,7 +545,7 @@ export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts
       // 提示分三行：一行长文本会顶满终端宽度、还把问题挤在末尾。
       console.log(`${ansi.yellow(MARK.warn)} ${ansi.bold(cfgPath)} already exists.`);
       console.log(ansi.dim("  Re-running init REWRITES it — you will see exactly what changes before anything is written."));
-      if (!(await askYesNo(rl, "Continue?", false))) { console.log("Aborted."); return; }
+      if (!(await askYN("Continue?", false))) { console.log("Aborted."); return; }
     }
 
     // ---- 探测可用的 agent CLI ----
@@ -455,6 +566,10 @@ export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts
 
     let executor: string;
     let detected: string | null = null;
+    let bin = "";
+    // 自举已经拿到了确切路径 ⇒ 不再问"绝对路径"（问一遍等于让用户抄一次刚打印出来的东西）。
+    // ⚠️ 刻意只影响这一档：前两档（找到 1 个 / 找到 2 个）的询问与文案一字不动。
+    let skipBinPrompt = false;
     if (found.length === 1) {
       // 只有一个可用项 ⇒ 问"claude 还是 opencode"是白问（默认还是 claude 的话更糟：
       // 用户直接回车就会配出一个**根本没装**的 executor，还得再手打一遍它的路径）。
@@ -465,7 +580,7 @@ export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts
       console.log(`${ansi.green(MARK.ok)} Using ${ansi.bold(executor)} ${ansi.dim(`(${detected}) — the only one installed; ${missing} not found`)}\n`);
     } else if (found.length > 1) {
       const names = found.map((f) => f.name);
-      const answer = (await ask(rl, `Which agent CLI to use? (${names.join("/")})`, found[0].name)).toLowerCase();
+      const answer = (await askQ(`Which agent CLI to use? (${names.join("/")})`, found[0].name)).toLowerCase();
       const chosen = found.find((f) => f.name === answer);
       if (!chosen) {
         console.log(`${ansi.yellow(MARK.warn)} Unknown agent CLI "${answer}" — using ${found[0].name}`);
@@ -473,17 +588,30 @@ export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts
       executor = (chosen ?? found[0]).name;
       detected = (chosen ?? found[0]).bin;
     } else {
-      // 一个都没找到：只能问用户要绝对路径
-      executor = (await ask(rl, "Agent CLI to configure (claude/opencode)", "claude")).toLowerCase() || "claude";
-      if (executor !== "claude" && executor !== "opencode") {
-        console.log(`${ansi.yellow(MARK.warn)} Unknown agent CLI "${executor}", falling back to claude`);
-        executor = "claude";
+      // 一个都没找到：先给「我们帮你装一个」的出路（spec §5.1），再退回「问用户要路径」。
+      // 顺序很重要——先问路径的话，新机器用户（最需要这条出路的那个）第一眼就看到
+      // 一个他答不上来的问题。
+      const bootstrapped = await resolveMissingCli({ askQ, askYN, opts, home });
+      if (bootstrapped) {
+        executor = "opencode";
+        bin = bootstrapped;
+        skipBinPrompt = true;
+        // 与"恰好一个 CLI"那条路径说同一句话，避免两条路径的措辞分叉
+        console.log(`${ansi.green(MARK.ok)} Using ${ansi.bold("opencode")} ${ansi.dim(`(${bootstrapped}) — downloaded by ${BRAND}; free models, no API key`)}\n`);
+      } else {
+        executor = (await askQ("Agent CLI to configure (claude/opencode)", "claude")).toLowerCase() || "claude";
+        if (executor !== "claude" && executor !== "opencode") {
+          console.log(`${ansi.yellow(MARK.warn)} Unknown agent CLI "${executor}", falling back to claude`);
+          executor = "claude";
+        }
       }
     }
 
-    let bin = (await ask(rl, `Absolute path to ${executor} binary`, detected ?? "")).trim();
-    if (!bin && detected) bin = detected;
-    if (!bin) { console.error(`${ansi.red(MARK.error)} No binary path provided; aborting.`); process.exit(1); }
+    if (!skipBinPrompt) {
+      bin = (await askQ(`Absolute path to ${executor} binary`, detected ?? "")).trim();
+      if (!bin && detected) bin = detected;
+      if (!bin) { console.error(`${ansi.red(MARK.error)} No binary path provided; aborting.`); process.exit(1); }
+    }
 
     const envUpdates: Record<string, string> = {};
     let env: Record<string, string> = {};
@@ -492,12 +620,12 @@ export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts
 
     if (executor === "claude") {
       // claude 分支里 profile 名必须**先**问：custom 的密钥变量名由它派生
-      profile = (await ask(rl, "Profile name", "default")).trim() || "default";
-      const presetName = (await ask(rl, "Provider preset (minimax/deepseek/custom)", "minimax")).toLowerCase() || "minimax";
+      profile = (await askQ("Profile name", "default")).trim() || "default";
+      const presetName = (await askQ("Provider preset (minimax/deepseek/custom)", "minimax")).toLowerCase() || "minimax";
       let tokenVar: string;
       if (presetName === "custom") {
-        const base = (await ask(rl, "ANTHROPIC_BASE_URL")).trim();
-        const model = (await ask(rl, "ANTHROPIC_MODEL")).trim();
+        const base = (await askQ("ANTHROPIC_BASE_URL")).trim();
+        const model = (await askQ("ANTHROPIC_MODEL")).trim();
         tokenVar = apiKeyVarFor(profile);
         env = { ...DEFAULT_CLAUDE_ENV, ANTHROPIC_BASE_URL: base, ANTHROPIC_AUTH_TOKEN: `{env:${tokenVar}}`, ANTHROPIC_MODEL: model };
       } else {
@@ -513,9 +641,9 @@ export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts
     } else {
       console.log(`${ansi.dim(MARK.info)} opencode: the provider is managed by opencode itself (opencode auth login / opencode.json); agent-ex only launches it. For extra env vars, add them to the profile's env later.`);
       // zen free：零密钥、模型集会轮换 → 用 {model:zen-free} 占位符让 runner 每次 spawn 时动态解析。
-      const zen = await askYesNo(rl, "Use opencode zen free model (auto-resolving, no key needed)", true);
+      const zen = await askYN("Use opencode zen free model (auto-resolving, no key needed)", true);
       // profile 名在 zen **之后**问：zen 决定默认名（内置 preset 名）与 env
-      const nameAnswer = await ask(rl, "Profile name", zen ? ZEN_FREE_PROFILE_NAME : "default");
+      const nameAnswer = await askQ("Profile name", zen ? ZEN_FREE_PROFILE_NAME : "default");
       const plan = planOpencodeProfile(zen, nameAnswer);
       profile = plan.profile;
       env = plan.env;
@@ -532,7 +660,7 @@ export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts
     if (feishuSecret) envUpdates.FEISHU_WEBHOOK_URL = feishuSecret;
     const notify = { feishu_webhook_url: "{env:FEISHU_WEBHOOK_URL}", dry_run: true, keyword: BRAND };
 
-    const timeoutRaw = (await ask(rl, "Default timeout (seconds)", "3600")).trim();
+    const timeoutRaw = (await askQ("Default timeout (seconds)", "3600")).trim();
     const timeout = Number.parseInt(timeoutRaw, 10) || 3600;
 
     const config = buildConfig({ executor, bin, profile, env, cost, notify, timeout_sec: timeout, path_dirs: toolchainDirs });
@@ -544,7 +672,7 @@ export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts
     const changes = diffConfigs(oldCfg, config as Config);
     if (changes.length > 0) {
       console.log(renderChangeWarning(changes));
-      const proceed = await askYesNo(rl, "Apply these changes?", false);
+      const proceed = await askYN("Apply these changes?", false);
       if (!proceed) { console.log("Aborted."); return; }
     }
 
@@ -602,7 +730,7 @@ export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts
 
     console.log(nextSteps(home, resolveServerEntry()));
   } finally {
-    rl.close();
+    rl?.close();
   }
 }
 

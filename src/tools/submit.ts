@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { statSync, appendFileSync } from "node:fs";
+import { statSync, appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { openStore } from "../store.js";
 import { loadConfig, effectiveProfileCost, type Config, type ProfileCost } from "../config.js";
@@ -38,7 +38,51 @@ export interface SubmitDeps {
 
 export type SubmitResult =
   | { task_id: string; status: string; rounds: number; warning?: string }
-  | { error: string };
+  | {
+      error: string;
+      /** 只在「还没 init」时出现：调用方（人或 AI）按 next_command 走下一步，不用猜。 */
+      error_code?: "not_initialized";
+      next_command?: string;
+      download_hint?: string;
+    };
+
+/**
+ * 全新环境（没跑过 `init`）的 submit 会撞上 `loadConfig()` 里裸的 ENOENT：
+ *   ENOENT: no such file or directory, open '~/.agent-ex/config.json'
+ * 对连接器用户这是**第一屏**，必须翻译成「下一步做什么」而不是一句 errno。
+ *
+ * ⚠️ 只翻译「config.json 不存在」这一种；其它 ENOENT（如 runtime 目录被删了一半）
+ * 照旧抛——把它也吞成 not_initialized 会让真实故障伪装成「还没初始化」。
+ */
+function packageVersion(): string {
+  try {
+    const pkg = JSON.parse(
+      readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
+    ) as { version?: unknown };
+    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+}
+
+function isMissingConfigError(e: unknown): boolean {
+  if (!(e instanceof Error)) return false;
+  return (e as NodeJS.ErrnoException).code === "ENOENT" && e.message.includes("config.json");
+}
+
+function notInitialized(): SubmitResult {
+  // 钉当前包版本、不用 @latest：连接器 pin 的是具体版本，@latest 可能写出这份
+  // server 不认识的 config（review P2-1）。
+  const cmd = `npx agent-ex-mcp@${packageVersion()} init`;
+  return {
+    error: `not initialized: ${cmd} has not run yet (no config.json in $AGENT_EX_HOME)`,
+    error_code: "not_initialized",
+    next_command: cmd,
+    download_hint:
+      "No coding-agent CLI (claude / opencode) installed? Re-run with --download-opencode " +
+      "to fetch opencode (~174 MB, MIT licence, free models, no API key) — confirm with the user first.",
+  };
+}
 
 /**
  * 派发前的模型存活预检。
@@ -159,7 +203,13 @@ function spawnRunnerWithAsyncErrorCapture(
 
 export async function submit(args: SubmitArgs, deps: SubmitDeps = {}): Promise<SubmitResult> {
   if (!args.prompt?.trim()) return { error: "prompt is required" };
-  const cfg = loadConfig();
+  let cfg: Config;
+  try {
+    cfg = loadConfig();
+  } catch (e) {
+    if (isMissingConfigError(e)) return notInitialized();
+    throw e;
+  }
   const store = openStore(dbPath());
   // 连接必须显式 close：server 是长跑进程，按需开库却不关，只能等 GC 回收（实测 2026-10-16：
   // 存活 1d18h 的 server 仍持有 6 个未释放的 tasks.db 连接），而迟迟不回收的连接会把

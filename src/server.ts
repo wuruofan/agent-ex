@@ -187,13 +187,26 @@ const USAGE = [
   "  wait <task_id>                  block until a task is terminal (or needs input)",
   "  skill [install|remove|status]   manage the dispatch skill",
   "",
+  "init flags:",
+  "  --yes                          accept all defaults; write config without prompts",
+  "  --download-opencode            download opencode when no agent CLI is found (~174 MB, MIT)",
+  "",
   "no command: start the MCP server on stdio (how MCP clients launch it)",
 ].join("\n");
 
 if (sub === "init") {
   // 交互式 onboarding：探测 CLI、生成 config.json。动态 import 避免正常 MCP 启动拉入 readline。
+  //
+  // 两个 flag（spec D3 / D6）：
+  //  --yes                全默认不提问（AI 代跑用）
+  //  --download-opencode  探测不到 CLI 时下载 opencode；**必须显式给**，`--yes` 单独不给
+  //                       （174MB 不能因为一个"接受默认"就悄悄下）
+  const initArgv = process.argv.slice(3);
   const { runInit } = await import("./init.js");
-  runInit()
+  runInit(process.stdin, {
+    yes: initArgv.includes("--yes") || initArgv.includes("-y"),
+    downloadOpencode: initArgv.includes("--download-opencode"),
+  })
     .then(() => process.exit(0))
     .catch((e) => { console.error("[agent-ex] init failed:", e); process.exit(1); });
 } else if (sub === "doctor" || sub === "config" || sub === "profile") {

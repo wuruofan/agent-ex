@@ -335,3 +335,198 @@ describe("init 覆盖既有 config", () => {
     expect(readCfg(home).notify.dry_run).toBe(false);
   });
 });
+
+/**
+ * 零 CLI 的兜底（spec §5.1 / D6）。
+ *
+ * 钉的是「新机器上不用先手工装 CLI」这条链路：探测不到 claude / opencode 时，init 必须给出
+ * 「我帮你下 opencode」的出路，而不是只问一个用户答不上来的绝对路径。
+ *
+ * 全部用 stub installer —— 这里断言的是**交互与配置**，真实下载在 bootstrap.test.ts
+ * 与人工实测里（2026-11-26：5.0s / 174MB / npmmirror 命中）。
+ */
+describe("init 的 opencode 自举（零 CLI）", () => {
+  const originalHome = process.env.AGENT_EX_HOME;
+  afterEach(() => {
+    if (originalHome === undefined) delete process.env.AGENT_EX_HOME;
+    else process.env.AGENT_EX_HOME = originalHome;
+  });
+
+  /** 静音 init 的长输出并收集它（断言里要查"有没有问绝对路径"这类事实）。 */
+  function silence(): { out: string[]; restore: () => void } {
+    const origLog = console.log;
+    const origErr = console.error;
+    const out: string[] = [];
+    console.log = (...a: unknown[]) => { out.push(a.join(" ")); };
+    console.error = (...a: unknown[]) => { out.push(a.join(" ")); };
+    return { out, restore: () => { console.log = origLog; console.error = origErr; } };
+  }
+
+  /** 拦截 process.exit（返回收集到的退出码），否则 runInit 的分支会直接杀掉测试进程。 */
+  function trapExit(): { codes: (number | undefined)[]; restore: () => void } {
+    const orig = process.exit;
+    const codes: (number | undefined)[] = [];
+    process.exit = ((c?: number) => { codes.push(c); throw new Error("__exit__"); }) as never;
+    return { codes, restore: () => { process.exit = orig; } };
+  }
+
+  function stubInstaller(calls: { home: string }[] = []) {
+    return async (o: { home: string }) => {
+      calls.push({ home: o.home });
+      return { ok: true as const, bin: "/bin/ls", version: "1.19.6", reused: false };
+    };
+  }
+
+  it("选 1 并确认下载后：直接用自举出的 bin，不再问绝对路径", async () => {
+    const home = join(dir, "boot-download");
+    process.env.AGENT_EX_HOME = home;
+    const calls: { home: string }[] = [];
+    const s = silence();
+    try {
+      // Which?=1 / Download?=y / zen=(默认) / profile=(默认) / webhook=(跳过) / timeout=(默认)
+      await runInit(feeder(["1", "y", "", "", "", ""]).stream, {
+        which: () => null,
+        installer: stubInstaller(calls),
+      });
+    } finally {
+      s.restore();
+    }
+
+    expect(calls).toHaveLength(1);
+    const cfg = readCfg(home);
+    expect(cfg.executors.opencode.bin).toBe("/bin/ls");
+    expect(cfg.profiles["opencode-zen-free"]).toMatchObject({ executor: "opencode", cost: "free" });
+    expect(cfg.defaults.profile).toBe("opencode-zen-free");
+    // 已经拿到确切路径，再问一遍就是让用户抄一次刚打印出来的东西
+    expect(s.out.join("\n")).not.toMatch(/Absolute path to/);
+  });
+
+  it("选 1 但下载确认直接回车（默认 N）→ 退回手动输路径，一个字节都不下", async () => {
+    const home = join(dir, "boot-decline");
+    process.env.AGENT_EX_HOME = home;
+    const calls: { home: string }[] = [];
+    const s = silence();
+    try {
+      // Which?=1 / Download?=(回车=N) / CLI=opencode / path=/bin/ls / 其余默认
+      await runInit(feeder(["1", "", "opencode", "/bin/ls", "", "", "", ""]).stream, {
+        which: () => null,
+        installer: stubInstaller(calls),
+      });
+    } finally {
+      s.restore();
+    }
+
+    expect(calls).toHaveLength(0);
+    expect(readCfg(home).executors.opencode.bin).toBe("/bin/ls");
+  });
+
+  it("选 3 直接退出，不写 config", async () => {
+    const home = join(dir, "boot-quit");
+    process.env.AGENT_EX_HOME = home;
+    const s = silence();
+    const e = trapExit();
+    try {
+      await expect(runInit(feeder(["3"]).stream, { which: () => null })).rejects.toThrow("__exit__");
+    } finally {
+      e.restore();
+      s.restore();
+    }
+
+    expect(e.codes).toEqual([1]);
+    expect(existsSync(join(home, "config.json"))).toBe(false);
+  });
+
+  it("自举失败：打印每个源的尾部并退出，不留半成品配置", async () => {
+    const home = join(dir, "boot-fail");
+    process.env.AGENT_EX_HOME = home;
+    const s = silence();
+    const e = trapExit();
+    try {
+      await expect(
+        runInit(feeder(["1", "y"]).stream, {
+          which: () => null,
+          installer: async () => ({
+            ok: false as const,
+            code: "install_failed",
+            detail: "could not install opencode 1.19.6 from any registry",
+            attempts: [
+              { registry: "https://registry.npmmirror.com", tail: "ECONNRESET" },
+              { registry: "https://registry.npmjs.org", tail: "ETIMEDOUT" },
+            ],
+          }),
+        }),
+      ).rejects.toThrow("__exit__");
+    } finally {
+      e.restore();
+      s.restore();
+    }
+
+    expect(e.codes).toEqual([1]);
+    // 只说"失败了"等于让用户自己猜是网络、镜像还是权限
+    expect(s.out.join("\n")).toContain("ETIMEDOUT");
+    expect(existsSync(join(home, "config.json"))).toBe(false);
+  });
+
+  it("--yes 单独跑不下载：exit 2 并给出可复制的那条命令", async () => {
+    const home = join(dir, "boot-yes");
+    process.env.AGENT_EX_HOME = home;
+    const calls: { home: string }[] = [];
+    const s = silence();
+    const e = trapExit();
+    try {
+      await expect(
+        runInit(new PassThrough(), { yes: true, which: () => null, installer: stubInstaller(calls) }),
+      ).rejects.toThrow("__exit__");
+    } finally {
+      e.restore();
+      s.restore();
+    }
+
+    expect(e.codes).toEqual([2]);
+    expect(calls).toHaveLength(0); // 174MB 不能因为"接受默认"就悄悄下
+    expect(s.out.join("\n")).toContain("--download-opencode");
+    expect(existsSync(join(home, "config.json"))).toBe(false);
+  });
+
+  it("--yes --download-opencode：完全不读 stdin 也能写出配置（AI 代跑的那条路）", async () => {
+    const home = join(dir, "boot-yes-download");
+    process.env.AGENT_EX_HOME = home;
+    const calls: { home: string }[] = [];
+    const s = silence();
+    try {
+      // 刻意**不接 feeder**：给一个没人写过的流。只要 runInit 还建 readline 并问了任何问题，
+      // 这个 await 就永远不返回（用例超时）—— 这正是"零终端"的可证伪断言。
+      await runInit(new PassThrough(), {
+        yes: true,
+        downloadOpencode: true,
+        which: () => null,
+        installer: stubInstaller(calls),
+      });
+    } finally {
+      s.restore();
+    }
+
+    expect(calls).toHaveLength(1);
+    const cfg = readCfg(home);
+    expect(cfg.executors.opencode.bin).toBe("/bin/ls");
+    expect(cfg.profiles["opencode-zen-free"].cost).toBe("free");
+  });
+
+  it("--yes 重跑已有 config：确认类问题按 yes（覆盖写，符合 flag 的字面语义）", async () => {
+    const home = join(dir, "boot-yes-overwrite");
+    seedExisting(home);
+    process.env.AGENT_EX_HOME = home;
+    const s = silence();
+    try {
+      await runInit(new PassThrough(), {
+        yes: true,
+        which: (n) => (n === "opencode" ? "/bin/ls" : null),
+      });
+    } finally {
+      s.restore();
+    }
+
+    // 旧的两个 profile 被覆盖 —— --yes 就是"不要再问我"
+    expect(Object.keys(readCfg(home).profiles)).toEqual(["opencode-zen-free"]);
+  });
+});

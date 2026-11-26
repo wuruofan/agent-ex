@@ -7,7 +7,7 @@ import { MARK, CMD, SEVERITY_MARK } from "../src/marks.js";
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 
 /** 用户点开终端就能看到的模块：init / doctor / config / profile 四条命令的全部文案。 */
-const CLI_FACING = ["cli.ts", "doctor.ts", "init.ts", "init-changes.ts", "config-cmd.ts", "config.ts"];
+const CLI_FACING = ["cli.ts", "doctor.ts", "init.ts", "init-changes.ts", "config-cmd.ts", "config.ts", "bootstrap.ts"];
 
 /**
  * 去掉注释，只留代码。
