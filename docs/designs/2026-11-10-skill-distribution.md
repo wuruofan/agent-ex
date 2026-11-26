@@ -11,7 +11,7 @@
 
 dispatch skill（`skills/agent-ex-dispatch/`）是 MCP 工具之上的**派发规范层**：什么时候该派、
 prompt 怎么写才自包含、同一目录的写任务为什么禁止并发、`needs_input` 怎么续跑、什么时候干脆别派。
-它和 MCP 工具的关系见 `AGENTS.md`「文档分工」。
+它和 MCP 工具的关系见 `AGENTS.md`「落点地图 › 文档落点」。
 
 现在它有两条安装路线：
 

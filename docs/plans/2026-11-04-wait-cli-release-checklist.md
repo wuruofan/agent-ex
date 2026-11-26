@@ -2,7 +2,7 @@
 
 > 背景见 [`docs/designs/2026-10-30-wait-as-cli-subcommand.md`](../designs/2026-10-30-wait-as-cli-subcommand.md)，
 > 步骤依据 [`docs/plans/2026-10-30-wait-cli-implementation-plan.md`](2026-10-30-wait-cli-implementation-plan.md) 的 Task 5 / Task 6。
-> **本文只是一份执行清单**，具体命令的权威版本在 `AGENTS.md` 的「发布（npm）」一节。
+> **本文只是一份执行清单**，具体命令的权威版本在 [`docs/release.md`](../release.md)。
 
 ## 当前状态（2026-11-05 发布 0.3.0；2026-11-06 已发布 0.3.1；2026-11-11 已发布 0.4.0；**2026-11-12 已发布 0.5.0**）
 
@@ -364,12 +364,12 @@ GitHub Releases 则一直是空的（`gh release list` 无输出），虽然 tag
  ⇒ 值得加，但 release body 必须从 CHANGELOG **派生**而非手抄（否则第二个真相源会漂移），
  也不用 `--generate-notes`（Conventional Commits 倒出来不是给用户看的措辞）。
 
-流程改动（权威版本见 `AGENTS.md`「发布（npm）」③ / ⑪）：
+流程改动（权威版本见 [`docs/release.md`](../release.md) ③ / ⑪）：
 
 | 项 | 状态 |
 | :--- | :--- |
-| 步骤③ | ✅ 写 CHANGELOG 与改版本号合并，两者必须同一提交；`AGENTS.md` 已改 |
-| 步骤⑪ | ✅ npm publish + ⑨⑩ 核验之后发 release；`gh release create --verify-tag --notes-file`，`AGENTS.md` 已改 |
+| 步骤③ | ✅ 写 CHANGELOG 与改版本号合并，两者必须同一提交；现见 `docs/release.md` |
+| 步骤⑪ | ✅ npm publish + ⑨⑩ 核验之后发 release；`gh release create --verify-tag --notes-file`，现见 `docs/release.md` |
 | `scripts/release-notes.mjs` | ✅ 新增：从 CHANGELOG 截取 `## $V（` 到下一个 `## `，找不到版本报错退出 |
 | dry-run | ✅ 见下方 |
 
@@ -379,5 +379,5 @@ GitHub Releases 则一直是空的（`gh release list` 无输出），虽然 tag
 
 ## 出错了怎么查
 
-见 `AGENTS.md` 的「出错了怎么查」与「EOTP：网页认证怎么在非交互环境里走完」。
+见 [`docs/release.md`](../release.md) 的「出错了怎么查」（含 EOTP 的两个坑）与「该用哪种凭据」。
 最常见的两条：`E404` 多半是 token 没权限（不是包不存在），`E401` 是 token 过期。

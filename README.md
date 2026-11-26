@@ -294,7 +294,8 @@ Full walkthrough (bot setup, the security-mode matrix, every error code):
 | [飞书通知详解](https://github.com/wuruofan/agent-ex/blob/main/docs/user-guide/notifications.md) | Bot setup, security modes, error codes |
 | [任务生命周期与状态机](https://github.com/wuruofan/agent-ex/blob/main/docs/user-guide/state-machine.md) | State machine, continuation, `agent-ex wait` contract |
 | [init 详解](https://github.com/wuruofan/agent-ex/blob/main/docs/user-guide/init.md) | The onboarding wizard step by step |
-| [AGENTS.md](https://github.com/wuruofan/agent-ex/blob/main/AGENTS.md) | Maintainer guide: hard constraints, release process |
+| [AGENTS.md](https://github.com/wuruofan/agent-ex/blob/main/AGENTS.md) | Maintainer guide: hard constraints, change rules |
+| [Release process](https://github.com/wuruofan/agent-ex/blob/main/docs/release.md) | npm publish, MCP Registry submission, GitHub Release |
 | [CHANGELOG.md](https://github.com/wuruofan/agent-ex/blob/main/CHANGELOG.md) | Version history |
 
 ## License

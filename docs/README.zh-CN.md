@@ -275,7 +275,8 @@ agent-ex doctor --send
 | [飞书通知详解](user-guide/notifications.md) | 建机器人、安全设置、错误码 |
 | [任务生命周期与状态机](user-guide/state-machine.md) | 状态机、续跑、`agent-ex wait` 契约 |
 | [init 详解](user-guide/init.md) | 交互式向导逐步说明 |
-| [AGENTS.md](https://github.com/wuruofan/agent-ex/blob/main/AGENTS.md) | 维护者文档：硬约束、发版流程 |
+| [AGENTS.md](https://github.com/wuruofan/agent-ex/blob/main/AGENTS.md) | 维护者文档：硬约束、连带改动规则 |
+| [发版流程](https://github.com/wuruofan/agent-ex/blob/main/docs/release.md) | npm 发布、MCP Registry 收录、GitHub Release |
 | [CHANGELOG.md](https://github.com/wuruofan/agent-ex/blob/main/CHANGELOG.md) | 版本历史 |
 
 ## License

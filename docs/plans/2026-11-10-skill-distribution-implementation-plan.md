@@ -459,7 +459,7 @@ exec npx --no-install tsx "$REPO_ROOT/src/server.ts" skill install --link \
 | :--- | :--- |
 | **:43** | `skills/agent-ex-dispatch/` — dispatch skill（走 GitHub 分发，**不进 npm 包**）→ 改成"随 npm 包分发，`agent-ex skill install` 安装" |
 | **:108** | files 表加 `skills/agent-ex-dispatch` |
-| 「文档分工」节 | skill 的分发方式变了，那一行的说明要跟着改 |
+| 「文档落点」子表 | skill 的分发方式变了，那一行的说明要跟着改 |
 | 「发布」节 | 加一句"包体积 +50%（skill gzip 后 63,532 B）" |
 
 **`skills/agent-ex-dispatch/SKILL.md` 改动**

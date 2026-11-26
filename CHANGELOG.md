@@ -1,7 +1,7 @@
 # Changelog
 
 本文件记录 `agent-ex-mcp` 的版本历史。**每个版本号只发布一次**（npm 上已发布的版本不可变）。
-发布流程见 [`AGENTS.md`](AGENTS.md#发布npm)。
+发布流程见 [`docs/release.md`](docs/release.md)。
 
 ## 0.6.0（2026-11-25）
 
