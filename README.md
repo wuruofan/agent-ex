@@ -294,6 +294,7 @@ Full walkthrough (bot setup, the security-mode matrix, every error code):
 
 | Symptom | Likely cause |
 | :--- | :--- |
+| `agent_ex_submit` returns `error_code: "not_initialized"` | This machine never ran `init`. Run the `next_command` from the response; add `--download-opencode` if no agent CLI (claude / opencode) is installed. |
 | `executor "claude" bin "…" not found or not executable` | Wrong path, or the file is not `+x`. A bare name is resolved against `process.env.PATH`. |
 | Task fails with `failed to spawn runner: … ENOENT` | The directory holding `bin` has no executable. The worker's `PATH` is rebuilt from `dirname(bin)` + `path_dirs` + system dirs — `/opt/homebrew/bin` is not included unless you declare it in `path_dirs`. |
 | `{env:VAR}` fails with `not found in process environment` | The key is neither in `.env` nor exported to the server process. Add it to `$AGENT_EX_HOME/.env` and restart the server. |

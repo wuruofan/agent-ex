@@ -32,6 +32,8 @@ npx -y agent-ex-mcp@latest init
 
 1. **用哪个 agent CLI**（`claude` / `opencode`，自动探测并提示检测到的路径）；
    bin 用检测到的绝对路径（回车即采用）。
+   **一个 CLI 都没探测到时**会多问一次三选一（下载 opencode / 我自己装 / 退出），
+   选「下载」还要再确认一次 `y/N`（**默认 N**）——174 MB 必须是显式决定，见 §5。
 2. **profile 名**（默认 `default`；**opencode + zen free 时默认 `opencode-zen-free`**，见 §4）。
 3. **provider 预设**（`minimax` / `deepseek` / `custom`）：
    - **预设**：内置 base_url + 默认模型 + 对应密钥变量名（`MINIMAX_API_KEY` / `DEEPSEEK_API_KEY`）。
@@ -79,7 +81,34 @@ opencode 分支会多问一句 `Use opencode zen free model (auto-resolving, no 
 
 `{model:zen-free}` 的解析机制见《[配置详解](configuration.md) §6》。
 
-## 5. init 之后的体检
+## 5. 非交互运行（AI 代跑）
+
+| 命令 | 行为 |
+| :-- | :-- |
+| `agent-ex init --yes` | 全默认、不提问。**不会下载任何东西** |
+| `agent-ex init --yes --download-opencode` | 全默认；探测不到 CLI 时**下载** opencode |
+
+关键规则：
+
+- `--yes` 单独跑**绝不下载**（174 MB 必须是显式决定）。探测不到 CLI 时它**退出码 2**，
+  并打印一条可直接复制的命令：`npx agent-ex-mcp init --yes --download-opencode`。
+- 两种形态都**不读 stdin** —— 适合 AI 在会话里代跑（stdio 被管道接管时，交互式 readline 会挂住）。
+- 非交互模式**不采集任何密钥**：`.env` 里只留占位符，末尾打印提醒。
+
+自举装出来的 opencode：
+
+- 装到 `$AGENT_EX_HOME/runtime/opencode/`（**不碰全局 npm**），产物是
+  `node_modules/.bin/opencode`（POSIX 上是软链，指向原生二进制，不是 node shim）；
+- 版本**固定**为本版 agent-ex 校准过的版本（`src/opencode-runtime.ts` 的 `OPENCODE_VERSION`），
+  **不用 `@latest`** —— 自举是我们唯一能控制的安装路径，就得保证「装出来的组合一定校准过」
+  （事件字段漂移的表现是任务报告静默缺工具明细，不报错）；
+- 装完跑一次 `--version` 校验，**精确等于**该版本才算成功，实际输出写进 `runtime/opencode/.version`；
+- 镜像优先 `registry.npmmirror.com`，失败回落官方源；带安装锁与半成品清理，失败可重入。
+
+装到哪、怎么换成自己装的 CLI，见《[配置详解](configuration.md) §3.1》。
+`doctor` 会**静态**比对版本戳（**不起子进程**），缺失 / 不匹配时给一条 warn + 重装命令。
+
+## 6. init 之后的体检
 
 ```bash
 agent-ex doctor          # 只读体检：config / executor bin / 历史通知失败

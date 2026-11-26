@@ -275,6 +275,7 @@ agent-ex doctor --send
 
 | 症状 | 多半是 |
 | :--- | :--- |
+| `agent_ex_submit` 返回 `error_code: "not_initialized"` | 这台机器没跑过 `init`。按响应里的 `next_command` 跑一次；一个 agent CLI（claude / opencode）都没装的话，加上 `--download-opencode`。 |
 | `executor "claude" bin "…" not found or not executable` | 路径不对或没 `+x`。写裸命令名时按 `process.env.PATH` 解析。 |
 | 任务 `failed`，`error: failed to spawn runner: … ENOENT` | `bin` 所在目录里没有可执行文件。worker 的 `PATH` 由 `dirname(bin)` + `path_dirs` + 系统目录自建——`/opt/homebrew/bin` 不在其中，除非你用 `path_dirs` 声明。 |
 | `{env:VAR}` 报 `not found in process environment` | 密钥既不在 `.env` 里也没 export 到 server 进程。加到 `$AGENT_EX_HOME/.env` 后重启 server。 |
