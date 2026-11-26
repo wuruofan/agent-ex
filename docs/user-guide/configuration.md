@@ -26,6 +26,7 @@ export AGENT_EX_HOME="$HOME/.agent-ex"   # 缺省即此；也可指向任意目�
 | `.env` | 真实密钥，权限 `chmod 600`，server 启动时自动加载 |
 | `tasks.db` | SQLite 任务库，**全局单库**（所有项目共用） |
 | `logs/` | runner 日志（`runner-*.log` / `task_*.jsonl`），`doctor` 会扫 |
+| `runtime/` | 自举的 agent CLI（`runtime/opencode/`，~174 MB）。只有「机器上一个 CLI 都没装、且你同意下载」时才会出现 |
 
 ## 2. `config.json` 结构
 
@@ -149,6 +150,30 @@ which opencode      # → /usr/local/bin/opencode
 ```
 
 > 早期版本要求必须写绝对路径；现已支持裸名自动解析，无需再硬编码 nvm 路径。
+
+### 3.1 自举的 opencode（`runtime/opencode/`）
+
+机器上 `claude` 与 `opencode` **都没有**时，`init` 可以下载一份 opencode 到
+`$AGENT_EX_HOME/runtime/opencode/`，并把 `executors.opencode.bin` 写成它的**绝对路径**：
+
+```bash
+$AGENT_EX_HOME/runtime/opencode/node_modules/.bin/opencode
+$AGENT_EX_HOME/runtime/opencode/.version        # 装成功后写入的实际版本号
+```
+
+| 事实 | 值 |
+| :--- | :--- |
+| 体积 | ~174 MB（`npm install` 时的 postinstall 会拉平台二进制） |
+| 版本 | **与当前 agent-ex 版本对应**（`src/opencode-runtime.ts` 的 `OPENCODE_VERSION`），不是 `@latest` |
+| 许可 / 来源 | MIT，npm 官方包 `opencode-ai`（默认走 `registry.npmmirror.com`，失败回落官方源） |
+| 换回自己装的 | `agent-ex config set executors.opencode.bin /usr/local/bin/opencode`，然后可以删掉 `runtime/` |
+
+为什么版本要跟着 agent-ex 走：`opencode run --format json` 的事件 schema 是按具体版本校准的
+（`src/executors/opencode.ts`），遇到不认识的事件 `parseEvent` 只返回 `null` —— 降级不报错，
+表现是**任务报告静默缺工具明细**。自举是唯一由我们控制的安装路径，就该保证装出来的组合一定校准过。
+
+`doctor` 会静态比对 `runtime/opencode/.version` 与本版期望值（**不起子进程**）：缺失 / 不匹配时
+给你一条 warn 和可直接执行的重装命令。上游修复要等 agent-ex 发版——那时改一个常量即可。
 
 ## 4. `profiles.<name>.path_dirs`：给 worker 补 PATH 目录
 

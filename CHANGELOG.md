@@ -3,6 +3,18 @@
 本文件记录 `agent-ex-mcp` 的版本历史。**每个版本号只发布一次**（npm 上已发布的版本不可变）。
 发布流程见 [`docs/release.md`](docs/release.md)。
 
+## 0.7.0（未发布）
+
+**机器上没有任何 agent CLI 时，`init` 不再直接退出，而是可以下载一份 opencode。**
+发版时记得同步三处版本号：`package.json` / `server.json` / `connector/mcp.json`（`tests/connector-package.test.ts` 钉住）。
+
+- **`init` 的「一个 CLI 都没找到」分支**：改为三选一（下载 opencode / 我自己装 / 退出），下载前必问一次 `y/N` 且**默认 N**。前两档（只找到一个 / 找到多个）的流程与文案完全不变。
+- **`init --yes` / `--download-opencode`**：非交互形态，AI 可以代跑。`--yes` 单独跑**绝不下载**（174 MB 必须是显式决定）：没有 CLI 时 exit 2 并打印该跑的命令。
+- **自举 opencode**（`src/bootstrap.ts`）：装到 `$AGENT_EX_HOME/runtime/opencode/`，版本**固定为本版 agent-ex 校准过的版本**（`src/opencode-runtime.ts` 的 `OPENCODE_VERSION`），装完用 `--version` 校验并把实际输出写成 `.version` 戳；镜像优先 `registry.npmmirror.com`，失败回落官方源；带安装锁与半成品清理。
+- **`agent_ex_submit` 的 `not_initialized`**：全新环境不再抛裸 `ENOENT … config.json`，改为返回 `error_code` / `next_command` / `download_hint`，让人或 AI 都知道下一步做什么。
+- **`doctor` 检查自举版本戳**：静态读 `.version`（**不起子进程**），bin 丢失 / 缺戳 / 版本偏离各给一条 warn + 可执行的重装命令。
+- **隐私**：README×2 与 skill 里写明——走 zen 免费池时任务内容与代码会发往 `opencode.ai`，免费池会轮换且可能 429。
+
 ## 0.6.0（2026-11-25）
 
 **破坏性变化：派发到计费档 profile 需要显式授权。** 另修正 doctor 的两处判据，补上 MCP 市场收录。

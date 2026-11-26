@@ -18,6 +18,10 @@ agent_created: true
 > ⚙️ **运行依赖**：等待环节调用 `agent-ex wait`，要求 **`agent-ex-mcp >= 0.3.1`**（`agent-ex` 需在 PATH 上）。
 > 0.3.0 只有 `wait`；「[回来先查]」兜底所需的 `include_finished` 是 0.3.1 加的，旧 server 会静默吞掉它。
 > 使用者 `npm i -g agent-ex-mcp`；本仓库开发者在仓库根 `npm link`。CLI 与 MCP server 的探针见「前置检查」。
+> 🧩 **agent CLI 依赖**：agent-ex 自己不干活——真正写代码的是外部 CLI（claude / opencode）。
+> 一个都没装时，`init` 可以下载一份 opencode 到 `$AGENT_EX_HOME/runtime/`（~174 MB，MIT 许可）。
+> 走 zen 免费池意味着**任务内容与代码会发往 opencode.ai**；免费池会轮换、也可能 429——
+> 那是上游的限流，不是本工具的 bug（任务会落 `failed` 并给出可读原因）。
 
 ## Overview
 
@@ -68,6 +72,10 @@ agent_created: true
 - **CLI 版本门槛 `agent-ex >= 0.3.0`**：Phase 2 的等待改用 `agent-ex wait`，旧包（0.2.0 及更早）没有这个子命令。探针 `agent-ex wait --help`：新版 **exit 0** 且打印 `usage: agent-ex wait <task_id> …`；旧版 **exit 2**，把 `wait` 当未知子命令并打印 `no command: start the MCP server on stdio`——此时**不要继续调用**，旧版会静默起一个等 stdin 的 MCP server（挂住不返回）。没装全局包时：正式路线 `npm i -g agent-ex-mcp`，源码路线在仓库根 `npm link`；宿主 shell 里找不到命令时可退回 `npx -y agent-ex-mcp@latest wait <task_id>`（每次走 npx，更慢且要联网）。实际等待时**以 stdout 的 `WAIT=` 行为判据**，不要只看退出码（`WAIT=timeout` 也是 exit 2，与旧版撞码）。
 - MCP server 可用：工具名 `agent_ex_submit` / `agent_ex_status` / `agent_ex_cancel`（WorkBuddy 中可能带前缀如 `mcp__agent-ex__*`）。若工具不可用，先检查 `~/.workbuddy/mcp.json` 注册与 `agent-ex/dist/server.js` 是否已 build，**不要**尝试用其他方式派发。
 - 需要 worker 干活的机器上 `project_path` 存在且可写；executor 的 agent CLI 已配置（`$AGENT_EX_HOME/config.json`，默认 `$HOME/.agent-ex/config.json`）。运行时密钥在 `$HOME/.agent-ex/.env`，**不要**在 prompt/参数里写任何密钥。
+- **未初始化（`error_code: "not_initialized"`）**：`agent_ex_submit` 返回这个码，说明这台机器**还没跑过 `init`**（`$AGENT_EX_HOME` 下没有 `config.json`）。响应里带 `next_command` 与 `download_hint`。处理顺序：
+  1. **先问用户**——`init` 属于铁律 5 的「写配置」，而下载 opencode（~174 MB）更是用户可感知的外部动作。**不要**自作主张代跑。
+  2. 用户同意后按 `next_command` 执行。若机器上**一个 agent CLI 都没有**（claude / opencode 都没装），再加 `--download-opencode`：`npx agent-ex-mcp@<当前版本> init --yes --download-opencode`。注意 `--yes` 单独跑**不会**下载（174 MB 必须是显式决定）：缺 CLI 时它会 exit 2 并把该命令打印出来。
+  3. 跑完**原样**重新提交一次原来的 prompt——worker 不共享会话上下文，重写 prompt 等于换了个任务。
 - 飞书通知 `dry_run` 状态：`config.json` 中 `notify.dry_run=false` 时终态会**真发飞书**；首次验证链路可先确认该配置。
 
 ## Workflow

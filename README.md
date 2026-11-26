@@ -36,7 +36,9 @@ Three collaboration shapes — all of them are just a different `submit` prompt,
 ## Requirements
 
 - Node.js **>= 22.5** (the server and the runner both use `node:sqlite`)
-- A local agent CLI — `claude` or `opencode`
+- A local agent CLI — `claude` or `opencode`. **If you have neither**, `init` offers to download
+  opencode for you (~174 MB, MIT licence, into `$AGENT_EX_HOME/runtime/`) and configure it against
+  opencode's free zen models, so no API key is needed to get started.
 
 ## Security
 
@@ -61,6 +63,18 @@ agent-ex init
 `init` is interactive: it detects the agent CLIs, asks for the provider and the keys, writes
 `config.json` + `.env`, and then **prints a ready-to-paste MCP registration snippet**.
 Copy it into your MCP client config (Trae: `TRAE SOLO CN/User/mcp.json`; WorkBuddy: `~/.workbuddy/mcp.json`):
+
+When **no** agent CLI is found it no longer aborts: it asks whether to download a pinned opencode
+build instead. Non-interactive form (an AI assistant can run this for you):
+
+```bash
+npx -y agent-ex-mcp@latest init --yes                      # never downloads anything on its own
+npx -y agent-ex-mcp@latest init --yes --download-opencode  # downloads opencode if none is installed
+```
+
+> **Privacy:** on opencode's free zen models, the task prompt and the files the worker reads are
+> sent to `opencode.ai`. That free pool rotates and can rate-limit (429) — an affected task fails
+> with a readable reason instead of hanging.
 
 ```jsonc
 {
@@ -148,7 +162,9 @@ Inspect with `agent-ex skill status` (read-only), uninstall with `agent-ex skill
 
 | Command | What it does |
 | :--- | :--- |
-| `agent-ex init` | Interactive onboarding (detects CLIs, writes `config.json` + `.env`). Re-running overwrites `config.json`; it lists the diff and asks first, and backs up the old file. |
+| `agent-ex init` | Interactive onboarding (detects CLIs, writes `config.json` + `.env`). Re-running overwrites `config.json`; it lists the diff and asks first, and backs up the old file. If **no** agent CLI is installed it offers to download opencode (~174 MB, MIT) instead of aborting. |
+| `agent-ex init --yes` | Non-interactive: accept every default and write the config without prompting. **Never downloads anything** — with no agent CLI it exits 2 and prints the command to run. |
+| `agent-ex init --yes --download-opencode` | Same, but allowed to download opencode when no agent CLI is found. This is the one to use when an assistant sets the machine up for you. |
 | `agent-ex doctor` | Health check: aggregates the evidence for "does the notification path work" into a verdict + cause + copy-pasteable fix. Also flags a **worker PATH gap** (a command such as node/npm/bun/git that the worker's own PATH cannot resolve, even though your shell can) with the exact `profile set ... path_dirs` command to close it. **Read-only.** |
 | `agent-ex doctor --fix` | Auto-fixes *deterministic* defects (empty keyword, stale brand name, a plaintext webhook left in `config.json`). Never touches `dry_run` (that is your preference) nor a custom keyword (that is your bot's UI). |
 | `agent-ex doctor --send` | Additionally sends a self-test card whose body deliberately contains no product name. |
