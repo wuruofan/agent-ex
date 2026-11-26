@@ -66,6 +66,11 @@ prompt: Create a file named hello.txt in the current directory with exactly one 
 project_path: /tmp/aex-e2e/project
 ```
 
+> **复现时的坑**：`agent_ex_submit` / `agent_ex_status` 的返回体在 **content 文本**里（是一段 JSON 字符串），
+> `structuredContent` 是空的 ⇒ 拿 `task_id` 必须从 `content[0].text` 里 `JSON.parse` 后取 `task_id`，
+> 直接读 `structuredContent.task_id` 会拿到 `undefined`，于是 status 变成「列出全部任务」而不再返回单个任务。
+> 任务本身没问题 —— 终态用 `agent_ex_status` 直接查得到：`{"task_id":"task_mwxcyo9t_d04321","status":"completed",…,"elapsed_sec":12}`。
+
 任务行（`$AGENT_EX_HOME/tasks.db`）：
 
 | 字段 | 值 |
