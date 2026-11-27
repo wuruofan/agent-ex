@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync, mkdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInit } from "../src/init.js";
+import { packageVersion } from "../src/pkg-version.js";
 
 /**
  * init 的端到端行为。
@@ -485,6 +486,10 @@ describe("init 的 opencode 自举（零 CLI）", () => {
     expect(e.codes).toEqual([2]);
     expect(calls).toHaveLength(0); // 174MB 不能因为"接受默认"就悄悄下
     expect(s.out.join("\n")).toContain("--download-opencode");
+    // 钉**当前包版本**而不是 @latest：这条命令是这个进程打印的，npx 拉到更新版本
+    // 可能写出这份代码不认识的 config —— 与 submit 的 next_command 同一口径。
+    expect(s.out.join("\n")).toContain(`npx agent-ex-mcp@${packageVersion()} init --yes --download-opencode`);
+    expect(s.out.join("\n")).not.toContain("@latest");
     expect(existsSync(join(home, "config.json"))).toBe(false);
   });
 

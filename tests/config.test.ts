@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { agentExHome, dbPath, logsDir } from "../src/paths.js";
 import { loadConfig, resolveEnvPlaceholders } from "../src/config.js";
 import { buildConfig } from "../src/init.js";
+import { packageVersion } from "../src/pkg-version.js";
 import { BRAND, HOME_DIR_NAME } from "../src/brand.js";
 
 // 用 process.execPath 作为 fixture bin：保证测试环境一定存在（validate 会做 existsSync 校验）。
@@ -149,6 +150,12 @@ describe("registry manifest consistency", () => {
   it("mcpName points at the same server name the registry manifest declares", () => {
     // registry 的归属校验就是比对这两个字段：不一致直接拒收
     expect(pkg.mcpName).toBe(server.name);
+  });
+  it("packageVersion() 读到的就是 package.json 的版本（不是 0.0.0 兜底）", () => {
+    // 这条钉的是**取值路径**：`src/pkg-version.ts` 用 `../package.json`，在 tsx 直跑
+    // （src/）与编译产物（dist/）下都成立。若哪天模块被挪层，读不到会静默返回 "0.0.0"，
+    // 而它被拼进用户照抄的 `npx agent-ex-mcp@X init` —— 静默变成一个装不上的版本号。
+    expect(packageVersion()).toBe(pkg.version);
   });
   it("packages[0] points at this very npm package", () => {
     // identifier 写错 ⇒ registry 收录成功但客户端装的是别的包（登记与产物脱节）

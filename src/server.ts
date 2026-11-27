@@ -188,8 +188,9 @@ const USAGE = [
   "  skill [install|remove|status]   manage the dispatch skill",
   "",
   "init flags:",
-  "  --yes                          accept all defaults; write config without prompts",
+  "  --yes, -y                      accept all defaults; write config without prompts",
   "  --download-opencode            download opencode when no agent CLI is found (~174 MB, MIT)",
+  "                                 (needs --yes to be fully non-interactive)",
   "",
   "no command: start the MCP server on stdio (how MCP clients launch it)",
 ].join("\n");

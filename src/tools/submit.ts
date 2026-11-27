@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { statSync, appendFileSync, readFileSync } from "node:fs";
+import { statSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { openStore } from "../store.js";
 import { loadConfig, effectiveProfileCost, type Config, type ProfileCost } from "../config.js";
 import { logsDir, dbPath } from "../paths.js";
+import { packageVersion } from "../pkg-version.js";
 import { spawnDetachedRunner } from "../spawn-runner.js";
 import {
   extractModelRef,
@@ -54,17 +55,6 @@ export type SubmitResult =
  * ⚠️ 只翻译「config.json 不存在」这一种；其它 ENOENT（如 runtime 目录被删了一半）
  * 照旧抛——把它也吞成 not_initialized 会让真实故障伪装成「还没初始化」。
  */
-function packageVersion(): string {
-  try {
-    const pkg = JSON.parse(
-      readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
-    ) as { version?: unknown };
-    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
-  } catch {
-    return "0.0.0";
-  }
-}
-
 function isMissingConfigError(e: unknown): boolean {
   if (!(e instanceof Error)) return false;
   return (e as NodeJS.ErrnoException).code === "ENOENT" && e.message.includes("config.json");

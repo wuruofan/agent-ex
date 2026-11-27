@@ -101,9 +101,12 @@ function defaultRun(argv: string[], timeoutMs: number): Promise<RunOutcome> {
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(argv[0], argv.slice(1), {
+        // stdin 必须是 ignore：postinstall 若弹 [y/N]，读到的第一个结果是 EOF，
+        // 提问方立刻走默认分支 —— 这才是「安装不会卡在提问上」的真机制。
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
-        // postinstall 可能会问 [y/N]；非交互环境下统一按 yes，避免 300s 白等
+        // npm_config_yes 只覆盖 npm 自己的确认（"Ok to proceed? (y)"），不影响子脚本。
+        // 它和上面的 stdin=ignore 是两道不同层面的保险，别以为删掉它没事。
         env: { ...process.env, npm_config_yes: "true" },
       });
     } catch (e) {
@@ -248,6 +251,8 @@ export async function ensureOpencode(opts: EnsureOpencodeOptions): Promise<Boots
         });
         // 版本不对的安装包留着只会让 doctor 看起来「有 runtime」，清掉
         for (const name of STALE_ENTRIES) rmSync(`${dir}/${name}`, { recursive: true, force: true });
+        // 这里**不再试下一个源**（不是漏写 continue）：同一个版本号在两个源上是同一个
+        // tarball（npm 的版本号即内容标识），换源只会再等一次 174MB 拿到同样的结果。
         return fail("version_mismatch", `installed opencode reports ${actual || "(empty)"}, expected ${OPENCODE_VERSION}`);
       }
 

@@ -18,6 +18,7 @@ import { join, dirname, resolve as pathResolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { agentExHome, ensureRuntimeDirs } from "./paths.js";
 import { loadConfig, validateConfig, type Config, type ProfileCost } from "./config.js";
+import { packageVersion } from "./pkg-version.js";
 import { BRAND, HOME_DIR_NAME } from "./brand.js";
 import { BUILTIN_PROFILES, ZEN_FREE_PROFILE_NAME } from "./config-cmd.js";
 import { diffConfigs, renderChangeWarning } from "./init-changes.js";
@@ -466,7 +467,9 @@ async function resolveMissingCli(d: {
   opts: InitOptions;
   home: string;
 }): Promise<string | null> {
-  const installCommand = "npx agent-ex-mcp init --yes --download-opencode";
+  // 钉当前包版本（与 `agent_ex_submit` 的 next_command 同一口径）：npx 拉 latest
+  // 可能装到比这个进程新的版本，而新版本写出的 config 这份代码未必认识。
+  const installCommand = `npx agent-ex-mcp@${packageVersion()} init --yes --download-opencode`;
 
   if (d.opts.yes && !d.opts.downloadOpencode) {
     console.error(`${ansi.red(MARK.error)} No coding-agent CLI found (claude / opencode).`);

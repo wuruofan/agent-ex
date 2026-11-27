@@ -675,8 +675,13 @@ export async function doctor(opts: { home?: string; userHome?: string; send?: bo
     const stamp = readOpencodeRuntimeVersion(home);
     const binPath = opencodeBinPath(home);
     const binExists = existsSync(binPath);
-    // reinstall 提示要带完整命令：只说「重跑 init」会把人送到交互问答里
-    const reinstall = "agent-ex init --yes --download-opencode (reinstalls the pinned opencode)";
+    // 修复命令必须是**交互式** init：`--yes` 会连带重写整份 config（用户手写的
+    // 多个 profile 全没、notify.dry_run 被改回 true），而 doctor 只发现了 opencode
+    // 这一个问题 —— 让人为了改一处而丢掉全部配置是不可接受的（硬约束 5 的原意：
+    // 改单个字段走 `config set`，整体重建必须本人确认）。
+    // `--download-opencode` 保留：用户已经照着 doctor 的指令跑了，下载这一步不必再问一次；
+    // 但写盘前的 diff + "Apply these changes?" 仍然会拦一道。
+    const reinstall = "agent-ex init --download-opencode (reinstalls the pinned opencode; shows the config diff and asks before writing)";
 
     if (!binExists) {
       findings.push({

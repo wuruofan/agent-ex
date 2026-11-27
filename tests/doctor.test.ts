@@ -958,6 +958,31 @@ describe("doctor: 自举 opencode 的版本戳", () => {
     expect(f[0].title).toMatch(/binary is gone/i);
   });
 
+  it("三条 warn 的修复命令都不许带 --yes —— 那会静默重写整份 config", async () => {
+    // 实测过：在「已有 2 个 profile + dry_run=false」的配置上执行 `init --yes` 之后，
+    // profiles 只剩保底的一条、notify.dry_run 被改回 true。doctor 只发现了 opencode
+    // 这一个问题，却让人用一条命令丢掉全部配置 —— 这不是修复，是换了一个更大的问题。
+    const cases: Array<{ setup: () => void; title: RegExp }> = [
+      { setup: () => writeRuntime({}), title: /no version stamp/i },
+      { setup: () => writeRuntime({ version: "9.9.9" }), title: /expects/ },
+      { setup: () => writeRuntime({ bin: false, version: OPENCODE_VERSION }), title: /binary is gone/i },
+    ];
+    for (const c of cases) {
+      // 逐轮重置 runtime：writeRuntime 不写 bin ≠ 删 bin，上一轮留下的会被下一轮看见
+      rmSync(join(opencodeRuntimeDir(home), ".version"), { force: true });
+      rmSync(opencodeBinPath(home), { force: true });
+      c.setup();
+      writeCfgPointingAtRuntime();
+      const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+      const f = bootFindings(r).find((x) => c.title.test(x.title));
+      expect(f, `没找到 finding：${c.title}`).toBeDefined();
+      // 允许 --download-opencode（用户已照 doctor 的指令行事），但必须是交互式
+      expect(f!.fix).toContain("agent-ex init");
+      expect(f!.fix).toContain("--download-opencode");
+      expect(f!.fix).not.toContain("--yes");
+    }
+  });
+
   it("用户自己装的 opencode（bin 不在 runtime 下）⇒ 不产出自举相关的 finding", async () => {
     writeCfg(baseCfg({ executors: { claude: { bin: "/bin/ls" }, opencode: { bin: "/usr/local/bin/opencode" } } }));
     const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
