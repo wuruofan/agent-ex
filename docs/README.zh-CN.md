@@ -3,6 +3,8 @@
 **把 AI 编程 Agent（Claude Code / OpenCode）当作「外部执行者」来协作。**
 
 > 中文版 · [English README →](../README.md)
+>
+> 变更日志：[CHANGELOG.md](https://github.com/wuruofan/agent-ex/blob/main/CHANGELOG.md)
 
 `agent-ex` 是一个 **MCP Server**：它把 AI 编程 Agent 当作**外部执行者**——你派发一张自包含的工单，
 它在独立的 detached 后台进程里干活，过程与结果落在 SQLite 任务库里 ⇒ 长任务**不会阻塞你当前的对话**。
@@ -101,6 +103,19 @@ npx -y agent-ex-mcp@latest init --yes --download-opencode  # 没有 CLI 时才�
 `init` 重跑是**全量覆盖** `config.json`——只想改单个字段请用 `agent-ex config set` / `agent-ex profile set`。
 详见《[init 详解](user-guide/init.md)》。
 
+## 推荐用法：会想的模型去写，免费的模型去干
+
+付费的那只手只负责「想」——写 spec、拆 plan、交叉 review、拍板；真正动手的 **executor** 交给
+opencode 的 zen 免费模型。一条命令，不配密钥，敲键盘那部分不按 token 计费：
+
+```bash
+agent-ex profile create opencode-zen-free --use
+```
+
+然后把它当 **loop** 用，而不是丢一张巨型工单：`submit` → `agent-ex wait` → 自己验收结果 →
+再 `submit` 下一单（worker 停在 `needs_input` 时用 `continue_of` 补答案）。**会写文件的活串行跑**，
+只读的 review 才可以并行。下面那个 dispatch skill 已经把整套路子（含验收闸门）写死了。
+
 ## 可选：安装 dispatch skill
 
 MCP 工具是「底层能力」，dispatch skill 是叠加在上面的**派发规范**：什么时候该派、prompt 怎么写才自包含、
@@ -165,7 +180,7 @@ agent-ex skill install
 | `agent-ex config set <key> <value>` | 改单个字段。白名单：`notify.dry_run`、`notify.keyword`、`defaults.timeout_sec`，以及 `executors.<name>.bin`。 |
 | `agent-ex profile list` | 列出所有 profile（标出默认的那个）。 |
 | `agent-ex profile use <profile>` | **切**默认 profile。 |
-| `agent-ex profile create <built-in> [--bin <path>]` | **物化**一个内置预设（当前：`opencode-zen-free`，零密钥的 opencode 免费模型）。只创建，不切默认。 |
+| `agent-ex profile create <built-in> [--bin <path>] [--use]` | **物化**一个内置预设（当前：`opencode-zen-free`，零密钥的 opencode 免费模型）。不加 `--use` 只创建；加了顺带切成默认 profile。 |
 | `agent-ex profile set <profile> <KEY> <value>` | 改 profile 的 env 字段，或用保留字 `executor` 改它用哪个 executor、用 `path_dirs` 声明 worker PATH 的额外目录、用 `cost` 声明计费档（`free` / `metered`）。 |
 | `agent-ex wait <task_id>` | **阻塞等一个任务到终态**（或到 `needs_input`），并把 worker 的最终报告提出来。 |
 | `agent-ex skill install` | 把 dispatch skill 装到 `~/.agents/skills`（**随 npm 包分发**），并给本机存在的宿主各建一条软链。`--agent <名字>` 限定只装你点名的宿主。 |

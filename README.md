@@ -3,6 +3,8 @@
 **Dispatch and review with *external* agents.**
 
 > English README · [中文版 →](https://github.com/wuruofan/agent-ex/blob/main/docs/README.zh-CN.md)
+>
+> Changelog: [CHANGELOG.md](https://github.com/wuruofan/agent-ex/blob/main/CHANGELOG.md)
 
 `agent-ex` is an **MCP server** that treats AI coding agents (Claude Code, OpenCode, …) as
 *external executors*. You dispatch a self-contained ticket; the agent works in a detached
@@ -106,6 +108,20 @@ reaches a terminal state you get a Feishu notification (if you configured a webh
 `agent-ex config set` / `agent-ex profile set` instead. Details:
 [init guide](https://github.com/wuruofan/agent-ex/blob/main/docs/user-guide/init.md).
 
+## Recommended: the strong model thinks, the free model works
+
+Keep your paid agent on the thinking — spec, plan, cross-review, sign-off — and put the **executor**
+on opencode's free zen models. One command, no key, no per-token bill for the part that types:
+
+```bash
+agent-ex profile create opencode-zen-free --use
+```
+
+Then drive it as a **loop** rather than one giant ticket: `submit` → `agent-ex wait` → verify the
+result yourself → `submit` the next one (`continue_of` when the worker stopped at `needs_input`).
+Serial for anything that writes files, parallel only for read-only reviews. The dispatch skill below
+encodes the whole routine, review gates included.
+
 ## Optional: install the dispatch skill
 
 The MCP tools are the low-level capability. The **dispatch skill** is the convention layered on top:
@@ -175,7 +191,7 @@ Inspect with `agent-ex skill status` (read-only), uninstall with `agent-ex skill
 | `agent-ex config set <key> <value>` | Changes one field. Whitelist: `notify.dry_run`, `notify.keyword`, `defaults.timeout_sec`, and `executors.<name>.bin`. |
 | `agent-ex profile list` | Lists all profiles (marks the default one). |
 | `agent-ex profile use <profile>` | Switches the default profile. |
-| `agent-ex profile create <built-in> [--bin <path>]` | Materialises a built-in preset (`opencode-zen-free` — a zero-key opencode free-model profile). Creates only; does not switch. |
+| `agent-ex profile create <built-in> [--bin <path>] [--use]` | Materialises a built-in preset (`opencode-zen-free` — a zero-key opencode free-model profile). Without `--use` it only creates; with `--use` it also becomes the default profile. |
 | `agent-ex profile set <profile> <KEY> <value>` | Changes a profile's env, or `executor` (which executor it uses), `path_dirs` (extra absolute PATH directories for the worker), or `cost` (`free` / `metered` — whether dispatching to this profile may cost money). |
 | `agent-ex wait <task_id>` | Blocks until the task is terminal (or needs input) and prints the worker's final report. |
 | `agent-ex skill install` | Installs the dispatch skill from the package and links it into the hosts that should have it. `--agent <name>` restricts it to the hosts you name. |
