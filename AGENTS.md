@@ -38,6 +38,7 @@
   - `init.ts` — 交互式向导 · `doctor.ts` — 体检 · `zen-free.ts` — zen 免费模型动态解析
   - `bootstrap.ts` — 下载 opencode 到 `$AGENT_EX_HOME/runtime/`（**只允许动态 import**，持有 `child_process`；守卫见 `tests/bootstrap.test.ts`）
   - `opencode-runtime.ts` — 自举的版本常量（`OPENCODE_VERSION` / `OPENCODE_CALIBRATED`）、安装路径、读版本戳（零 `child_process`，doctor 静态依赖它）
+  - `pkg-version.ts` — `packageVersion()`：所有「让用户照抄 `npx agent-ex-mcp@X …`」处的**唯一**版本来源（`submit` 的 `next_command` 与 `init` 打印的安装命令共用；别写 `@latest`）
 - `tests/` — Vitest；`integration.test.ts` 真起 runner 跑完整生命周期
 - `scripts/` — 构建与冒烟脚本
 - `docs/` — 文档（分工见「落点地图」）

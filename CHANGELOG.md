@@ -12,7 +12,8 @@
 - **`init --yes` / `--download-opencode`**：非交互形态，AI 可以代跑。`--yes` 单独跑**绝不下载**（174 MB 必须是显式决定）：没有 CLI 时 exit 2 并打印该跑的命令。
 - **自举 opencode**（`src/bootstrap.ts`）：装到 `$AGENT_EX_HOME/runtime/opencode/`，版本**固定为本版 agent-ex 校准过的版本**（`src/opencode-runtime.ts` 的 `OPENCODE_VERSION`），装完用 `--version` 校验并把实际输出写成 `.version` 戳；镜像优先 `registry.npmmirror.com`，失败回落官方源；带安装锁与半成品清理。
 - **`agent_ex_submit` 的 `not_initialized`**：全新环境不再抛裸 `ENOENT … config.json`，改为返回 `error_code` / `next_command` / `download_hint`，让人或 AI 都知道下一步做什么。
-- **`doctor` 检查自举版本戳**：静态读 `.version`（**不起子进程**），bin 丢失 / 缺戳 / 版本偏离各给一条 warn + 可执行的重装命令。
+- **`doctor` 检查自举版本戳**：静态读 `.version`（**不起子进程**），bin 丢失 / 缺戳 / 版本偏离各给一条 warn + 可执行的重装命令。重装命令是**交互式** `agent-ex init --download-opencode`：`--yes` 会连带重写整份 config（手写 profile 全丢、`dry_run` 被打回 true），而 doctor 只发现了 opencode 这一个问题。
+- **打印的命令一律钉当前包版本**：`submit` 的 `next_command` 与 `init` 的安装提示都走 `src/pkg-version.ts`（`npx agent-ex-mcp@<本版> …`），不用 `@latest`——npx 拉到更新版本可能写出这份代码不认识的 config。
 - **隐私**：README×2 与 skill 里写明——走 zen 免费池时任务内容与代码会发往 `opencode.ai`，免费池会轮换且可能 429。
 
 ## 0.6.0（2026-11-25）

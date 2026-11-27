@@ -75,7 +75,9 @@ agent_created: true
 - **未初始化（`error_code: "not_initialized"`）**：`agent_ex_submit` 返回这个码，说明这台机器**还没跑过 `init`**（`$AGENT_EX_HOME` 下没有 `config.json`）。响应里带 `next_command` 与 `download_hint`。处理顺序：
   1. **先问用户**——`init` 属于铁律 5 的「写配置」，而下载 opencode（~174 MB）更是用户可感知的外部动作。**不要**自作主张代跑。
   2. 用户同意后按 `next_command` 执行。若机器上**一个 agent CLI 都没有**（claude / opencode 都没装），再加 `--download-opencode`：`npx agent-ex-mcp@<当前版本> init --yes --download-opencode`。注意 `--yes` 单独跑**不会**下载（174 MB 必须是显式决定）：缺 CLI 时它会 exit 2 并把该命令打印出来。
+     **执行时加硬超时**（`timeout 20`）：`--yes` 要 0.7.0 才有，旧版会忽略它并挂住（见「前置检查」里的版本门槛）。超时或长时间无输出 ⇒ 判定为旧版，停止代跑，把 `agent-ex init`（交互式）交给用户在终端执行。
   3. 跑完**原样**重新提交一次原来的 prompt——worker 不共享会话上下文，重写 prompt 等于换了个任务。
+- **`init --yes` 的版本门槛 `>= 0.7.0`**：`--yes` / `--download-opencode` 是 0.7.0 才加的。旧版会**忽略**这两个 flag、退化成交互式 readline，在 stdio 被宿主长期持有的环境里**挂住不返回**（实测：0.6.0 带 `--yes` 10s 未退出；0.7.0 同样条件 76ms 退出）。所以①先看 `agent_ex_version`，< 0.7.0 就别跑 `--yes`；②非要跑也**必须带硬超时**（`timeout 20 …`），超时即判「旧版」，改为让用户自己在终端跑交互式 `agent-ex init`——**不要**重试同一条命令，重试只会再挂一次。
 - 飞书通知 `dry_run` 状态：`config.json` 中 `notify.dry_run=false` 时终态会**真发飞书**；首次验证链路可先确认该配置。
 
 ## Workflow

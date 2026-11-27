@@ -122,6 +122,13 @@ node scripts/release-notes.mjs "$V" > /tmp/release-notes.md   # 从 CHANGELOG �
 gh release create "v$V" --verify-tag --title "$V" --notes-file /tmp/release-notes.md
 ```
 
+**⑬ 更新 Connector 包并提交市场审核**（只在这次发版改了 `connector/` 或 SKILL.md 行为时做）
+
+顺序**必须是**：npm 已发布 → 改 `connector/mcp.json` 的 `agent-ex-mcp@$V` + `connector-meta.json` 的 `version` → 打包 → 提交审核。
+
+> 反序会让市场里的 AI 照着 `SKILL.md` 跑一条挂在旧版上的命令（`init --yes` 是 0.7.0 才有的；
+> 旧版会忽略它并退化成交互式、在宿主里挂住）。实测数据与打包命令见 `connector/README.md`「发布顺序」。
+
 ## 2. 发版后核验（三件套）
 
 发完不等于收录成功，三个来源分别确认：

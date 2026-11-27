@@ -72,6 +72,9 @@ npx -y agent-ex-mcp@latest init --yes                      # never downloads any
 npx -y agent-ex-mcp@latest init --yes --download-opencode  # downloads opencode if none is installed
 ```
 
+`-y` is accepted as a short form of `--yes`. Keep them apart: the first `-y` in `npx -y` is npx's
+"don't ask before installing this package", the second one belongs to `agent-ex init`.
+
 > **Privacy:** on opencode's free zen models, the task prompt and the files the worker reads are
 > sent to `opencode.ai`. That free pool rotates and can rate-limit (429) — an affected task fails
 > with a readable reason instead of hanging.
@@ -163,7 +166,7 @@ Inspect with `agent-ex skill status` (read-only), uninstall with `agent-ex skill
 | Command | What it does |
 | :--- | :--- |
 | `agent-ex init` | Interactive onboarding (detects CLIs, writes `config.json` + `.env`). Re-running overwrites `config.json`; it lists the diff and asks first, and backs up the old file. If **no** agent CLI is installed it offers to download opencode (~174 MB, MIT) instead of aborting. |
-| `agent-ex init --yes` | Non-interactive: accept every default and write the config without prompting. **Never downloads anything** — with no agent CLI it exits 2 and prints the command to run. |
+| `agent-ex init --yes` | Non-interactive: accept every default and write the config without prompting. **Never downloads anything** — with no agent CLI it exits 2 and prints the command to run. `-y` works as a short form. |
 | `agent-ex init --yes --download-opencode` | Same, but allowed to download opencode when no agent CLI is found. This is the one to use when an assistant sets the machine up for you. |
 | `agent-ex doctor` | Health check: aggregates the evidence for "does the notification path work" into a verdict + cause + copy-pasteable fix. Also flags a **worker PATH gap** (a command such as node/npm/bun/git that the worker's own PATH cannot resolve, even though your shell can) with the exact `profile set ... path_dirs` command to close it. **Read-only.** |
 | `agent-ex doctor --fix` | Auto-fixes *deterministic* defects (empty keyword, stale brand name, a plaintext webhook left in `config.json`). Never touches `dry_run` (that is your preference) nor a custom keyword (that is your bot's UI). |

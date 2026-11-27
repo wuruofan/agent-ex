@@ -88,10 +88,13 @@ opencode 分支会多问一句 `Use opencode zen free model (auto-resolving, no 
 | `agent-ex init --yes` | 全默认、不提问。**不会下载任何东西** |
 | `agent-ex init --yes --download-opencode` | 全默认；探测不到 CLI 时**下载** opencode |
 
+`-y` 是 `--yes` 的简写（`npx -y` 里的那个 `-y` 属于 npx，不是 init 的）。
+
 关键规则：
 
 - `--yes` 单独跑**绝不下载**（174 MB 必须是显式决定）。探测不到 CLI 时它**退出码 2**，
-  并打印一条可直接复制的命令：`npx agent-ex-mcp init --yes --download-opencode`。
+  并打印一条可直接复制的命令：`npx agent-ex-mcp@<当前版本> init --yes --download-opencode`。
+  打印的版本号是**当前这个进程的版本**（不是 `@latest`）：命令由它给出，就该装回它自己能读的版本。
 - 两种形态都**不读 stdin** —— 适合 AI 在会话里代跑（stdio 被管道接管时，交互式 readline 会挂住）。
 - 非交互模式**不采集任何密钥**：`.env` 里只留占位符，末尾打印提醒。
 

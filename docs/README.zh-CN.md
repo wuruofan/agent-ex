@@ -69,6 +69,9 @@ npx -y agent-ex-mcp@latest init --yes                      # 单独跑绝不下�
 npx -y agent-ex-mcp@latest init --yes --download-opencode  # 没有 CLI 时才下载 opencode
 ```
 
+`-y` 是 `--yes` 的简写。注意别混：`npx -y` 里的那个 `-y` 是 npx 的「别问，直接装这个包」，
+后面那个才是 `agent-ex init` 的。
+
 > **隐私**：用 opencode 的 zen 免费模型时，**任务 prompt 与 worker 读到的文件内容会发往
 > `opencode.ai`**。免费池会轮换，也可能被限流（429）—— 受影响的任务会落 `failed` 并给出
 > 可读原因，不会一直挂着。
@@ -153,7 +156,7 @@ agent-ex skill install
 | 命令 | 作用 |
 | :--- | :--- |
 | `agent-ex init` | 首次安装向导（探测 CLI、生成 `config.json` + `.env`）。**重跑会重写 `config.json`**；覆盖前逐项列出差异并要求确认，旧文件自动备份。一个 CLI 都没装时会问你要不要下载 opencode（~174 MB，MIT），不再直接退出。 |
-| `agent-ex init --yes` | 非交互：全部取默认值、不问任何问题。**绝不下载任何东西**——没有 CLI 时 exit 2 并打印该跑的命令。 |
+| `agent-ex init --yes` | 非交互：全部取默认值、不问任何问题。**绝不下载任何东西**——没有 CLI 时 exit 2 并打印该跑的命令。`-y` 是它的简写。 |
 | `agent-ex init --yes --download-opencode` | 同上，但允许在探测不到 CLI 时下载 opencode。让 AI 代你初始化机器时用这一条。 |
 | `agent-ex doctor` | 体检：把「通知到底通不通」的证据聚合成结论 + 病因 + 修复命令。还会指出 **worker PATH 缺口**（worker 自己的 PATH 解析不到 node/npm/bun/git，尽管你的 shell 里能跑）并给出可直接执行的 `profile set ... path_dirs` 补全命令。**只读**。 |
 | `agent-ex doctor --fix` | 自动修**确定性缺陷**（显式空串关键词、改名前的旧产品名、明文 webhook 落在 config.json）。**不动 `dry_run`**（那是你的偏好）；**不动自定义关键词**（机器人登记什么词是用户的界面）。 |
