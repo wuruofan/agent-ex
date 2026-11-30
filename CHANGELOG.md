@@ -3,10 +3,10 @@
 本文件记录 `agent-ex-mcp` 的版本历史。**每个版本号只发布一次**（npm 上已发布的版本不可变）。
 发布流程见 [`docs/release.md`](docs/release.md)。
 
-## 0.7.0（未发布）
+## 0.7.0（2026-11-30）
 
 **机器上没有任何 agent CLI 时，`init` 不再直接退出，而是可以下载一份 opencode。**
-发版时记得同步三处版本号：`package.json` / `server.json` / `connector/mcp.json`（`tests/connector-package.test.ts` 钉住）。
+新装用户跑一条命令即可开工，不必先去装 Claude Code 或 OpenCode。
 
 - **`init` 的「一个 CLI 都没找到」分支**：改为三选一（下载 opencode / 我自己装 / 退出），下载前必问一次 `y/N` 且**默认 N**。前两档（只找到一个 / 找到多个）的流程与文案完全不变。
 - **`init --yes` / `--download-opencode`**：非交互形态，AI 可以代跑。`--yes` 单独跑**绝不下载**（174 MB 必须是显式决定）：没有 CLI 时 exit 2 并打印该跑的命令。

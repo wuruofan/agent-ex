@@ -6,7 +6,7 @@
   "description_zh": "把编码任务派给后台的 Claude Code / OpenCode 独立执行，不阻塞当前对话，完成后取回报告。",
   "description_en": "Dispatch coding tasks to background Claude Code / OpenCode agents, then collect their reports.",
   "source": "agent-ex",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "examples_zh": [
     "把「修掉 lint 报警并跑通测试」派给后台 worker，跑完把报告贴回来",
     "同时派 3 个只读调研任务，各自在独立项目目录里找答案",

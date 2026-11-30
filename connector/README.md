@@ -21,7 +21,7 @@
    现在全新环境的 `agent_ex_submit` 返回结构化对象，`isError` 不再是裸异常：
    ```json
    { "error": "...", "error_code": "not_initialized",
-     "next_command": "npx agent-ex-mcp@0.6.0 init",
+     "next_command": "npx agent-ex-mcp@0.7.0 init",
      "download_hint": "... --download-opencode ..." }
    ```
    `download_hint` 是随 `not_initialized` 一起返回的通用提示（不是探测结果——此时还读不到 config，
