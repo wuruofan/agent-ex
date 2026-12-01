@@ -43,7 +43,7 @@
 - `scripts/` — 构建与冒烟脚本
 - `docs/` — 文档（分工见「落点地图」）
 - `skills/agent-ex-dispatch/` — dispatch skill（**随 npm 包分发**；开发时用 `./scripts/install-skill.sh` 软链）
-- `connector/` — WorkBuddy Connector 市场上架包（meta / mcp.json / icon / skill 软链；**不进 npm 包**，提交与打包见 `connector/README.md`，**当前受阻滞留的状态与复原步骤见 `docs/connector-status.md`**）
+- `connector/` — WorkBuddy Connector 市场上架包（meta / mcp.json / icon / skill 软链；**不进 npm 包**，提交流程见 `connector/README.md`，**打包命令、受阻滞留现状与复原步骤见 `docs/connector-status.md`**）
 
 ## 落点地图（别把东西写错地方）
 

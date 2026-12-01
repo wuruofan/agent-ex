@@ -99,7 +99,7 @@ npm publish "artifacts/agent-ex-mcp-$V.tgz" --access public --registry https://r
 ```bash
 npm view agent-ex-mcp versions --registry https://registry.npmjs.org --prefer-online   # 必须带 --prefer-online
 curl -sS -o "/tmp/reg.tgz" "https://registry.npmjs.org/agent-ex-mcp/-/agent-ex-mcp-$V.tgz"
-shasum -a 1 /tmp/reg.tgz && cmp /tmp/reg.tgz "./artifacts/agent-ex-mcp-$V.tgz"        # 与 dist.shasum 一致
+shasum -a 1 /tmp/reg.tgz && cmp /tmp/reg.tgz "./artifacts/agent-ex-mcp-$V.tgz"        # 应与 registry 上那条一致（npm view agent-ex-mcp@$V dist.shasum）
 ```
 
 **⑩ 发布到 MCP Registry**（`registry.modelcontextprotocol.io`，只存元数据）
@@ -139,7 +139,7 @@ gh release create "v$V" --verify-tag --title "$V" --notes-file /tmp/release-note
 [`docs/connector-status.md`](connector-status.md)；成品落 `artifacts/workbuddy/`，不留在仓库根目录、也不放 `dist/`。
 
 > 反序会让市场里的 AI 照着 `SKILL.md` 跑一条挂在旧版上的命令（`init --yes` 是 0.7.0 才有的；
-> 旧版会忽略它并退化成交互式、在宿主里挂住）。实测数据与打包命令见 `connector/README.md`「发布顺序」。
+> 旧版会忽略它并退化成交互式、在宿主里挂住）。实测数据见 `connector/README.md`「发布顺序」。
 
 ## 2. 发版后核验（三件套）
 

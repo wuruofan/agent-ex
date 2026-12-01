@@ -76,10 +76,9 @@ package.json version  →  connector-meta.json 的 version
                       →  mcp.json 的 args: "agent-ex-mcp@<version>"
 ```
 
-打包：
+打包：**命令只有一处**，见 [`../docs/connector-status.md`](../docs/connector-status.md) §③ —— `cp -RL` 实体化
+`skills/` 软链，产物落 `artifacts/workbuddy/`（`artifacts/` 已在 `.gitignore` 中）。
 
-```bash
-cd connector && zip -qr ../agent-ex-connector-$(node -p "require('../package.json').version").zip . -x '*.DS_Store'
-```
-
-`*.zip` 已在 `.gitignore` 中。
+> 别从 `connector/` 里直接把当前目录打成一个包：它会把本文件 `README.md` 也带上（`unzip -l` 从 9 条变
+> 10 条），输出还落在仓库根；而且软链一旦是断的，它不会报错，只会安静地打出一个**空 `skills/` 目录**，
+> 市场里就没有 skill 了。
