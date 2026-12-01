@@ -43,7 +43,7 @@
 - `scripts/` — 构建与冒烟脚本
 - `docs/` — 文档（分工见「落点地图」）
 - `skills/agent-ex-dispatch/` — dispatch skill（**随 npm 包分发**；开发时用 `./scripts/install-skill.sh` 软链）
-- `connector/` — WorkBuddy Connector 市场上架包（meta / mcp.json / icon / skill 软链；**不进 npm 包**，提交与打包见 `connector/README.md`）
+- `connector/` — WorkBuddy Connector 市场上架包（meta / mcp.json / icon / skill 软链；**不进 npm 包**，提交与打包见 `connector/README.md`，**当前受阻滞留的状态与复原步骤见 `docs/connector-status.md`**）
 
 ## 落点地图（别把东西写错地方）
 
@@ -57,12 +57,20 @@
 | [`docs/README.zh-CN.md`](docs/README.zh-CN.md) | README 中文版，章节一一对应 |
 | [`docs/user-guide/`](docs/user-guide/) | 用户手册深度章节（config 全字段 / 飞书通知 / 状态机与 wait 契约 / init 流程） |
 | [`docs/release.md`](docs/release.md) | 发版流程（npm 发布 / MCP Registry 收录 / GitHub Release / 核验 / 排错 / 凭据） |
+| [`docs/connector-status.md`](docs/connector-status.md) | WorkBuddy 连接器：为何未提交（个人主体限制）、包侧自查结果、复原步骤、打包命令 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 版本历史（每个版本号只发布一次；同时是 GitHub Release 正文） |
 | **AGENTS.md**（本文件） | 怎么**改**：硬约束、连带改动、测试流程 |
 | `docs/specs/` `docs/reviews/` `docs/plans/` `docs/designs/` | 深层设计与归因（「当初为什么这么定」） |
 
 - **npm 包页面的 README = 仓库根 `README.md`，逐字节相同** ⇒ 想改 npm 页面就改它。
 - npm 按项目根的目录顺序 glob `{README,README.*}` 取 README（不按文件名排序）⇒ 项目根**只能有一个** README，中文版放 `docs/`。
+
+### 产物落点（打包 / 上传时）
+
+| 目录 | 放什么 |
+| :--- | :--- |
+| `dist/` | **只有 tsc 的编译产物**。它也在 `package.json` 的 `files` 白名单里 ⇒ 任何 tarball / zip 放进去都会被打进下一个 npm 包（实测 99 文件 / 653.9 kB vs 正常的 91 文件 / 260.8 kB）。`tests/connector-package.test.ts`「发布产物落点」钉住 |
+| `artifacts/` | 发布与上传用的包：`artifacts/agent-ex-mcp-<v>.tgz`、`artifacts/workbuddy/agent-ex-connector-<v>.zip`。已 gitignore；命令见 [`docs/release.md`](docs/release.md) ⑥ |
 
 ### 改动连带（改已有内容时）
 

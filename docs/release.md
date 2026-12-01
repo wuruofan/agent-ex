@@ -68,19 +68,28 @@ npm run build && npm test
 
 **⑥ 打包 → ⑦ 装进干净目录再测一次（不能省）**
 
+> **产物统一落 `artifacts/`**（已在 `.gitignore` 里）。tarball、连接器 zip、任何供人工上传的包都不要留在仓库根目录。
+>
+> ⚠️ **不要放 `dist/`**：`dist/` 是 tsc 的输出目录，又在 `package.json` 的 `files` 白名单里 ⇒ 放进去会被
+> **打进下一个 npm 包**（实测：`dist/` 里多一个 0.7.0 的 tarball + 一个连接器 zip，`npm pack` 从
+> 91 文件 / 260.8 kB 变成 99 文件 / 653.9 kB，且包里带着上一版的 tarball）。
+
 ```bash
+mkdir -p artifacts                        # npm pack 不会自己建目录（干净 clone 上会 ENOENT）
+npm pack --pack-destination artifacts     # → artifacts/agent-ex-mcp-$V.tgz
 REPO=$(pwd); D=$(mktemp -d)
-( cd "$D" && npm init -y && npm install "$REPO/agent-ex-mcp-$V.tgz" \
+( cd "$D" && npm init -y && npm install "$REPO/artifacts/agent-ex-mcp-$V.tgz" \
   && ./node_modules/.bin/agent-ex --help \
   && node "$REPO/scripts/smoke-stdio.mjs" "$D/node_modules/agent-ex-mcp/dist/server.js" )
 ```
 
 > **仓库里能跑 ≠ 包里能跑**：0.1.0 就是漏了这步——CLI 层没进包，其余子命令被静默吞成 MCP server。子 shell 是有意的，别改变当前工作目录。
+> 探针用 `--help`，**不要用 `--version`**：这个 CLI 没有 `--version`，传错会落进「无子命令 = 起 MCP server」分支，看起来像挂住。
 
 **⑧ 发布**
 
 ```bash
-npm publish "agent-ex-mcp-$V.tgz" --access public --registry https://registry.npmjs.org
+npm publish "artifacts/agent-ex-mcp-$V.tgz" --access public --registry https://registry.npmjs.org
 ```
 
 > `registry.npmmirror.com`（淘宝镜像）只读，不支持 publish，会报 `ENEEDAUTH`。
@@ -90,7 +99,7 @@ npm publish "agent-ex-mcp-$V.tgz" --access public --registry https://registry.np
 ```bash
 npm view agent-ex-mcp versions --registry https://registry.npmjs.org --prefer-online   # 必须带 --prefer-online
 curl -sS -o "/tmp/reg.tgz" "https://registry.npmjs.org/agent-ex-mcp/-/agent-ex-mcp-$V.tgz"
-shasum -a 1 /tmp/reg.tgz && cmp /tmp/reg.tgz "./agent-ex-mcp-$V.tgz"                     # 与 dist.shasum 一致
+shasum -a 1 /tmp/reg.tgz && cmp /tmp/reg.tgz "./artifacts/agent-ex-mcp-$V.tgz"        # 与 dist.shasum 一致
 ```
 
 **⑩ 发布到 MCP Registry**（`registry.modelcontextprotocol.io`，只存元数据）
@@ -125,6 +134,9 @@ gh release create "v$V" --verify-tag --title "$V" --notes-file /tmp/release-note
 **⑬ 更新 Connector 包并提交市场审核**（只在这次发版改了 `connector/` 或 SKILL.md 行为时做）
 
 顺序**必须是**：npm 已发布 → 改 `connector/mcp.json` 的 `agent-ex-mcp@$V` + `connector-meta.json` 的 `version` → 打包 → 提交审核。
+
+打包命令（`connector/skills/` 是软链，**必须先实体化**，否则 zip 里是断链）与「当前为何未提交」记在
+[`docs/connector-status.md`](connector-status.md)；成品落 `artifacts/workbuddy/`，不留在仓库根目录、也不放 `dist/`。
 
 > 反序会让市场里的 AI 照着 `SKILL.md` 跑一条挂在旧版上的命令（`init --yes` 是 0.7.0 才有的；
 > 旧版会忽略它并退化成交互式、在宿主里挂住）。实测数据与打包命令见 `connector/README.md`「发布顺序」。

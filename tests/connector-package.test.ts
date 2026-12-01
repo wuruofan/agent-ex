@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -63,5 +63,22 @@ describe("connector 上架包（WorkBuddy Connector 规范）", () => {
   it("上架包里没有任何真实凭据", () => {
     const raw = readFileSync(join(connectorDir, "mcp.json"), "utf8") + readFileSync(join(connectorDir, "connector-meta.json"), "utf8");
     expect(raw).not.toMatch(/sk-[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|https?:\/\/[^"]*@/);
+  });
+});
+
+// 发布产物（tarball / 连接器 zip）只能落 artifacts/：dist/ 在 files 白名单里，
+// 往里放包会让 npm 把上一个版本的 tarball 打进下一个版本（实测 91 文件 → 99 文件）。
+describe("发布产物落点", () => {
+  it("dist 在 files 白名单里 —— 所以它只能放编译产物", () => {
+    expect(pkg.files).toContain("dist");
+    expect(pkg.files).not.toContain("artifacts");
+  });
+
+  it("dist/ 里没有 .tgz / .zip", () => {
+    const dist = join(repoRoot, "dist");
+    if (!existsSync(dist)) return; // 没构建过就没有可检查的
+    const archives = readdirSync(dist, { recursive: true })
+      .filter((p) => /\.(tgz|zip)$/i.test(String(p)) && statSync(join(dist, String(p))).isFile());
+    expect(archives, `这些产物会被打进下一个 npm 包：${archives.join(", ")}`).toEqual([]);
   });
 });

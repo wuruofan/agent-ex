@@ -1,5 +1,8 @@
 node_modules/
+# dist/ 是 tsc 的输出目录，且在 package.json 的 files 白名单里 —— 只能放编译产物
 dist/
+# 发布/上传用的包（tarball、connector zip）统一落 artifacts/，不要放 dist/（会被打进下一个 npm 包）
+artifacts/
 *.log
 *.tgz
 *.zip

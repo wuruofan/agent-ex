@@ -3,6 +3,9 @@
 这个目录是 **给 WorkBuddy 开放平台审核用的**，不随 npm 包分发（`package.json` 的 `files` 不含它）。
 规范原文：<https://open.workbuddy.cn/docs/connector>
 
+> **当前状态：未提交。** 2026-11-30 在控制台创建连接器资产被拒（个人主体不支持，需升级企业主体）。
+> 包侧已按规范自查通过，**复原步骤与打包命令见 [`../docs/connector-status.md`](../docs/connector-status.md)**。
+
 ## 目录结构
 
 | 文件 | 作用 |
