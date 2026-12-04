@@ -63,6 +63,7 @@ export AGENT_EX_HOME="$HOME/.agent-ex"   # 缺省即此；也可指向任意目�
 |---|---|
 | `executors.<name>.bin` | agent CLI 的位置：**绝对路径或裸命令名皆可**（见 §3）。 |
 | `executors.<name>.extra_flags` | 拼到 agent 命令后的额外参数。权限开关按 executor 区分：claude 用 `--dangerously-skip-permissions`，opencode 用 `--auto`（`init` 会自动写对）。 |
+| `executors.<name>.compat` | 只对 opencode 有意义：`auto`（缺省）/ `v1` / `v2`——opencode 1.x 与 2.x 的适配模式，见 §2.2。env `AGENT_EX_OPENCODE_COMPAT` 优先于它。 |
 | `profiles.<name>.executor` | 引用 `executors` 里的某个 executor。 |
 | `profiles.<name>.env` | 传给 agent 子进程的环境变量；支持 `{env:VAR}` 占位符（见 §5）。**opencode 一般留空**（provider 由 opencode 自己的 `auth.json`/`opencode.json` 管理）；要给某个 profile 单独指定模型，写 `OPENCODE_CONFIG_CONTENT: "{\"model\":\"provider/model\"}"`——`extra_flags` 是 executor 级，多 profile 无法用它区分模型。**不要在此写 `PATH`**（会被拒绝）；要给 worker 补 PATH 目录用 `profiles.<name>.path_dirs`（见 §4）。 |
 | `profiles.<name>.path_dirs` | 插进 worker `PATH` 的额外**绝对路径目录**列表（位于 executor 的 bin 目录之后、系统目录之前）。典型用途：让 worker 用 nvm 的 `node`。 |
@@ -75,13 +76,14 @@ export AGENT_EX_HOME="$HOME/.agent-ex"   # 缺省即此；也可指向任意目�
 
 ### 写入口是白名单
 
-改配置**不要手改文件**，走这些命令（`src/config-cmd.ts` 的 `WRITABLE` + `executors.<name>.bin`）：
+改配置**不要手改文件**，走这些命令（`src/config-cmd.ts` 的 `WRITABLE` + `executors.<name>.bin` + `executors.<name>.compat`）：
 
 ```bash
 agent-ex config set notify.dry_run false
 agent-ex config set notify.keyword my-agent
 agent-ex config set defaults.timeout_sec 1800
 agent-ex config set executors.claude.bin /abs/path/to/claude
+agent-ex config set executors.opencode.compat v1
 agent-ex profile set minimax-3 executor claude
 agent-ex profile set minimax-3 path_dirs /Users/you/.nvm/versions/node/v24.14.0/bin
 agent-ex profile set minimax-3 cost metered
@@ -132,6 +134,58 @@ and it is a metered profile — using it may cost money. …
 |---|---|---|
 | 只写 `model` 占位符、**不写** `small_model` | 主模型免费；辅助模型由 opencode 自己的默认值决定 | `agent-ex profile set <name> cost free`，或把 `small_model` 也写成 `{model:zen-free}` |
 | `model` 是占位符、`small_model` 是**硬编码的 free 模型 id** | 两个模型都免费 | 同上 |
+
+### 2.2 `executors.opencode.compat`：opencode 1.x / 2.x 适配模式
+
+opencode 2.x 的 `run` 多了一个 `--standalone`（自带私有 server，不再挂共享 service）。
+agent-ex **不猜版本号，而是探能力**：opencode 任务启动前跑一次 `bin run --help`，
+在合并后的 stdout + stderr 里找 `--standalone`——有就加（2.x），没有就不加（1.x）。
+
+| 取值 | 行为 |
+|---|---|
+| `auto`（缺省） | 每个任务探测一次；探到 `--standalone` 才加。 |
+| `v1` | **不探测**，永不追加 `--standalone`（按 1.x 对待）。 |
+| `v2` | **不探测**，总是追加 `--standalone`（按 2.x 对待）。 |
+
+优先级：env `AGENT_EX_OPENCODE_COMPAT` > config `executors.opencode.compat` > `auto`。
+env / config 的非法值（`V2`、`1`、`true`、空串）**不会**被静默当 `auto`：
+config 侧由校验拦下（`doctor` 报 error），env 侧让任务直接 `failed` 并列出合法值。
+
+**探测失败 = 任务 `failed`（不重试、不猜）**。三种失败分开报：
+
+| 失败 | 含义 | 下一步 |
+|---|---|---|
+| spawn 失败 | bin 根本跑不起来 | `agent-ex config set executors.opencode.bin <path>` |
+| 超时（默认 5s） | bin 能起但太慢 | 调大 `AGENT_EX_OPENCODE_PROBE_TIMEOUT_MS` |
+| 非 0 退出 / 输出为空 | 跑起来了但不认 `run --help`（典型：只转发 `run` 的 wrapper 脚本） | 显式指定跳过探测（见下） |
+
+逃生口令（两条等价）：
+
+```bash
+# 写进 $AGENT_EX_HOME/.env（runner 侧可见）
+AGENT_EX_OPENCODE_COMPAT=v1
+# 或持久化到 config
+agent-ex config set executors.opencode.compat v1
+```
+
+⚠️ **显式值是你自己的选择，agent-ex 不做版本冲突告警**（要报冲突就得探测，而探测一旦失败
+逃生舱就不存在了）。后果必须知道：
+
+- `v1` 装在 **2.x** 上：不加 `--standalone` ⇒ 挂共享 server ⇒ **worker env 不生效、
+  cancel / timeout 杀不掉任务**（静默烧 token，最危险的方向）。
+- `v2` 装在 **1.x** 上：1.x 不认这个 flag ⇒ `exit 1`，任务响亮失败（错误文案自带
+  `--standalone` 上下文；完整 CLI 原文在任务日志里）。
+
+其它三条行为边界：
+
+- `extra_flags` 里已经有 `--server` 时**不会**追加 `--standalone`（2.x 实测两者互斥），
+  按你指定的 server 跑，任务日志里留一条 `compat_server_override` 事件。
+- 你手写在 `extra_flags` 里的 `--standalone` 会被剔除后再按决策最多追加一次
+  （`v1` 下必须剔除，否则 1.x 必然 exit 1）。
+- **重跑 `agent-ex init` 会清掉 `compat`**（init 是全量覆盖式），需要重新 `config set`。
+
+`agent-ex doctor` 会前置检查「探测能不能跑」：bin 不响应 `run --help` 时报 error
+（任务会全部失败 + 逃生口令）；探测正常时**不推断版本**（只说探测可用）。
 
 ## 3. `executors.<name>.bin`：绝对路径或裸命令名皆可
 
@@ -308,5 +362,6 @@ window  = min(模型窗口, max(100k, AUTO_COMPACT_WINDOW))
 | `executor "claude" bin "…" not found or not executable` | `bin` 路径不对或没 `+x`。写裸命令名时按 `process.env.PATH` 解析，解析不到就写绝对路径。 |
 | 任务 `failed`，`error: failed to spawn runner: … ENOENT` | 多因 `bin` 指向的位置下没有可执行文件。注意 worker 子进程的 `PATH` 只由 `dirname(bin)` + `path_dirs` + 系统目录组成，`/opt/homebrew/bin` 等不在其中——裸名建议先 `which` 确认解析结果。 |
 | `profile env` 里写 `PATH` / `NODE_OPTIONS` 被拒 | 设计如此：那是 worker 的启动/加载面。改用 `path_dirs`。 |
+| 任务 `failed`，`error: opencode compat probe …` | `bin run --help` 探不出来（spawn 失败 / 超时 / 非 0 退出 / 空输出）。wrapper 脚本只转发 `run` 时用 `agent-ex config set executors.opencode.compat v1`（或 `v2`）跳过探测；详见 §2.2。 |
 
 体检命令：`agent-ex doctor`（只读）、`agent-ex config list`（看现状）。

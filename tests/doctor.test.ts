@@ -989,3 +989,166 @@ describe("doctor: 自举 opencode 的版本戳", () => {
     expect(bootFindings(r)).toHaveLength(0);
   });
 });
+
+describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
+  /** opencode executor + 一个真的用它的 profile（不用的 executor 探了也不影响任何任务）。 */
+  function writeCompatCfg(over: Record<string, unknown> = {}): void {
+    writeCfg({
+      executors: { opencode: { bin: "/bin/ls" } },
+      profiles: { oc: { executor: "opencode", env: {}, cost: "metered" } },
+      notify: { feishu_webhook_url: "{env:FEISHU_WEBHOOK_URL}", dry_run: true, keyword: BRAND },
+      defaults: { profile: "oc", timeout_sec: 3600 },
+      ...over,
+    });
+    writeFileSync(join(home, ".env"), "FEISHU_WEBHOOK_URL=https://open.feishu.cn/hook/test\n");
+  }
+
+  const failing = async () => ({ verdict: null as const, stderr: "boom: unknown subcommand", reason: "exit" as const });
+  const okV1 = async () => ({ verdict: "v1" as const, stderr: "" });
+  const okV2 = async () => ({ verdict: "v2" as const, stderr: "" });
+
+  it("探测失败 → error：点名 run --help、点名受影响的 profile、给逃生口令", async () => {
+    writeCompatCfg();
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: failing });
+    const f = r.findings.find((x) => x.title.includes("run --help"));
+    expect(f?.severity).toBe("error");
+    // 不能再说「任务会全部失败」：只探了**一个** profile 的环境（评审 F3）。
+    expect(f?.detail).toContain('Tasks using profile "oc" will fail');
+    expect(f?.detail).not.toMatch(/every task/i);
+    // 但必须承认其余 profile 没探过，否则用户会以为「其它档也查过了」。
+    expect(f?.detail).toMatch(/other opencode profiles/i);
+    expect(f?.detail).toContain("boom: unknown subcommand");
+    expect(f?.fix).toContain("AGENT_EX_OPENCODE_COMPAT");
+    expect(f?.fix).toContain("config set executors.opencode.compat");
+    expect(r.ok).toBe(false);
+  });
+
+  it("探测用默认档的环境，不是「配置顺序里第一个 opencode profile」", async () => {
+    // 两个 opencode profile：`zfirst` 在前、`oc` 是 default。旧实现会探 zfirst。
+    writeCompatCfg({
+      profiles: {
+        zfirst: { executor: "opencode", env: {}, cost: "metered" },
+        oc: { executor: "opencode", env: {}, cost: "metered" },
+      },
+    });
+    const seen: string[] = [];
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN,
+      compatProbe: async () => { seen.push("probed"); return { verdict: "v1" as const, stderr: "" }; },
+    });
+    expect(seen).toHaveLength(1);
+    expect(r.findings.find((x) => x.title.includes("probe works"))?.detail).toContain('profile "oc"');
+  });
+
+  it("profile 占位符解析不了 → 报占位符错误，且不拿 process.env 探出假绿", async () => {
+    writeCompatCfg({
+      profiles: { oc: { executor: "opencode", env: { KEY: "{env:MISSING_VAR}" }, cost: "metered" } },
+    });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: failing });
+    const f = r.findings.find((x) => x.title.includes("cannot build a worker environment"));
+    expect(f?.severity).toBe("error");
+    expect(f?.detail).toContain("MISSING_VAR");
+    // 关键：不退回 process.env 去探（否则 verdict 会变成 v1，出现一条假的 "probe works"）
+    expect(r.findings.some((x) => x.title.includes("probe works"))).toBe(false);
+    expect(r.findings.some((x) => x.title.includes("does not answer"))).toBe(false);
+    expect(r.ok).toBe(false);
+  });
+
+  it("探测成功 → 不推断版本：v1 与 v2 两次体检的 findings 完全一致", async () => {
+    writeCompatCfg();
+    const a = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: okV1 });
+    const b = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: okV2 });
+    // 正向断言：真的探了、且给出一条 ok（否则这条用例现在就是空断言）
+    expect(a.findings.some((x) => x.severity === "ok" && /compat probe/i.test(x.title))).toBe(true);
+    // 核心：两次体检的结论**逐字相同** ⇒ doctor 没有把探测结果当成版本推断（§9.4）
+    expect(a.findings).toEqual(b.findings);
+    expect(a.ok).toBe(true);
+    expect(a.findings.some((x) => x.severity === "error")).toBe(false);
+  });
+
+  it("显式 compat → 不探测（逃生舱不能被探测失败否决）", async () => {
+    writeCompatCfg({ executors: { opencode: { bin: "/bin/ls", compat: "v1" } } });
+    let called = false;
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN,
+      compatProbe: async () => { called = true; return { verdict: null, stderr: "", reason: "exit" }; },
+    });
+    expect(called).toBe(false);
+    expect(r.findings.some((x) => x.severity === "error")).toBe(false);
+    // 钉住时要说清「为什么没探」，否则用户看到没有 compat 项会以为体检漏了
+    expect(r.findings.some((x) => x.severity === "info" && /pinned/i.test(x.title))).toBe(true);
+  });
+
+  it("非法 env 值 → error，列出合法值，且一次探测都不跑", async () => {
+    process.env.AGENT_EX_OPENCODE_COMPAT = "V2";
+    try {
+      writeCompatCfg();
+      let called = false;
+      const r = await doctor({
+        home, userHome, which: NO_TOOLCHAIN,
+        compatProbe: async () => { called = true; return { verdict: "v2" as const, stderr: "" }; },
+      });
+      expect(called).toBe(false);
+      const f = r.findings.find((x) => x.title.includes("AGENT_EX_OPENCODE_COMPAT"));
+      expect(f?.severity).toBe("error");
+      for (const v of ["auto", "v1", "v2"]) expect(f?.detail).toContain(v);
+      expect(r.ok).toBe(false);
+    } finally {
+      delete process.env.AGENT_EX_OPENCODE_COMPAT;
+    }
+  });
+
+  it("非法 config 值 → 只报一条 error（不能与 collectConfigIssues 那条重复）", async () => {
+    writeCompatCfg({ executors: { opencode: { bin: "/bin/ls", compat: "v3" } } });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: failing });
+    const hits = r.findings.filter((f) => f.severity === "error" && /compat/i.test(`${f.title} ${f.detail}`));
+    expect(hits).toHaveLength(1);
+  });
+
+  it("非法 env 值 → fix 指向 .env（env 优先于 config，config set 对它无效）", async () => {
+    process.env.AGENT_EX_OPENCODE_COMPAT = "V2";
+    try {
+      writeCompatCfg();
+      const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: failing });
+      const f = r.findings.find((x) => x.title.includes("AGENT_EX_OPENCODE_COMPAT"));
+      expect(f?.severity).toBe("error");
+      expect(f?.fix).toContain("AGENT_EX_OPENCODE_COMPAT=auto");
+      expect(f?.fix).not.toContain("config set");
+    } finally {
+      delete process.env.AGENT_EX_OPENCODE_COMPAT;
+    }
+  });
+
+  it("探测用 worker 的环境（PATH 自建），不是进程环境", async () => {
+    writeCompatCfg();
+    let seen: NodeJS.ProcessEnv | undefined;
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN,
+      compatProbe: async (input) => { seen = input.env; return { verdict: "v1", stderr: "" }; },
+    });
+    expect(seen).toBeDefined();
+    // worker PATH = dirname(bin) + 系统目录（不继承 shell）⇒ 与进程环境不同
+    expect(seen!.PATH).not.toBe(process.env.PATH);
+    expect(seen!.PATH?.split(":")).toContain("/bin");
+    expect(r.findings.some((f) => f.severity === "error")).toBe(false);
+  });
+
+  it("opencode executor 配了但没有 profile 用它 → 不探测（否则「任务会全部失败」是谎报）", async () => {
+    writeCfg(baseCfg({ executors: { claude: { bin: "/bin/ls" }, opencode: { bin: "/bin/ls" } } }));
+    writeFileSync(join(home, ".env"), "FEISHU_WEBHOOK_URL=https://open.feishu.cn/hook/test\n");
+    let called = false;
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN,
+      compatProbe: async () => { called = true; return { verdict: null, stderr: "", reason: "exit" }; },
+    });
+    expect(called).toBe(false);
+    expect(r.findings.some((x) => x.title.includes("run --help"))).toBe(false);
+    // 对照组：换成真用 opencode 的 profile ⇒ 就会探（证明上面不是"实现压根没这条检查"）
+    writeCompatCfg();
+    await doctor({
+      home, userHome, which: NO_TOOLCHAIN,
+      compatProbe: async () => { called = true; return { verdict: "v1" as const, stderr: "" }; },
+    });
+    expect(called).toBe(true);
+  });
+});

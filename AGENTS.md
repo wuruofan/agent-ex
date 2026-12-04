@@ -5,7 +5,7 @@
 ## 硬约束（改代码前必读）
 
 1. **init 的用户可见输出必须全英文。** `tests/init.test.ts` 扫 `src/init.ts` 里所有 `console.log/error`、`ask()`、`rl.question()` 行，出现中文就红。代码注释可以是中文。
-2. **`config` / `profile` 的写入口是白名单**（`src/config-cmd.ts` 的 `WRITABLE` + `executors.<name>.bin`；`profile set` 的保留字是 `executor` / `path_dirs` / `cost`，其余 key 当 env 变量名）。不要加通用点路径写入。
+2. **`config` / `profile` 的写入口是白名单**（`src/config-cmd.ts` 的 `WRITABLE` + `executors.<name>.bin` + `executors.<name>.compat`；`profile set` 的保留字是 `executor` / `path_dirs` / `cost`，其余 key 当 env 变量名）。不要加通用点路径写入。
 3. **profile env 禁写 `NODE_OPTIONS` / `PATH` / `LD_*` / `DYLD_*`**——它们是 worker 的启动/加载面（等价于任意代码执行）。受控 PATH 只来自 `profile.path_dirs`（绝对目录列表，只能走 `profile set`）。
 4. **`{model:zen-free}` 不能被换成硬编码模型名**（`setProfileValue` 会拦）：free 模型集会轮换，配置里必须零硬引用。
 5. **`init` 是全量覆盖式**：重跑会重写 `config.json`、丢掉其它 profile 与 `dry_run`。改单个字段一律走 `config set` / `profile set`。
@@ -38,6 +38,7 @@
   - `init.ts` — 交互式向导 · `doctor.ts` — 体检 · `zen-free.ts` — zen 免费模型动态解析
   - `bootstrap.ts` — 下载 opencode 到 `$AGENT_EX_HOME/runtime/`（**只允许动态 import**，持有 `child_process`；守卫见 `tests/bootstrap.test.ts`）
   - `opencode-runtime.ts` — 自举的版本常量（`OPENCODE_VERSION` / `OPENCODE_CALIBRATED`）、安装路径、读版本戳（零 `child_process`，doctor 静态依赖它）
+  - `opencode-compat.ts` — opencode 1.x/2.x 的**能力探测**层（跑 `bin run --help` 找 `--standalone`；持 `child_process`，**只允许动态 import**：runner 的任务分支、doctor 的体检分支。纯函数与 argv 落点在 `executors/opencode.ts`，别混）
   - `pkg-version.ts` — `packageVersion()`：所有「让用户照抄 `npx agent-ex-mcp@X …`」处的**唯一**版本来源（`submit` 的 `next_command` 与 `init` 打印的安装命令共用；别写 `@latest`）
 - `tests/` — Vitest；`integration.test.ts` 真起 runner 跑完整生命周期
 - `scripts/` — 构建与冒烟脚本
@@ -83,6 +84,7 @@
 | `OPENCODE_VERSION`（`src/opencode-runtime.ts`） | 先按该文件头注释的 bump 三步做实测（跑一次 `--format json`、存 fixture、把新版本加进 `OPENCODE_CALIBRATED`），再改常量；`tests/bootstrap.test.ts` 钉住「`CALIBRATED` 必含 `VERSION`」与「安装命令里不能出现 `@latest`」 |
 | `init` 的交互分支 / flags | `tests/init-e2e.test.ts` 的答案序列（新问题会让后续答案整体前移）、`src/server.ts` 的 `USAGE`、README×2 的 init 说明 |
 | profile 的 `cost` 字段 | `config.example.json` 的每个 profile、`docs/user-guide/configuration.md` 字段表、README×2 配置字段表 |
+| `executors.<name>.compat`（opencode 适配模式） | `config.example.json`、`docs/user-guide/configuration.md` §2.2、README×2 配置字段表、`src/cli.ts` 与 `src/config-cmd.ts` 的白名单文案（`executors.<name>.compat` 逐字出现）、`docs/specs/2026-12-03-opencode-version-detection.md` §4（API 形态） |
 | 品牌名（`BRAND`） | `config.example.json`、README（`tests/config.test.ts` 钉住——README 里必须出现 `"keyword": "agent-ex"`） |
 | MCP Registry 元数据 | `server.json` 的两个 `version` 与 `package.json` 同版本、`name` 与 `mcpName` 逐字一致、`packages[0].identifier` 是 npm 包名；发版时手动 bump 并走 Registry 收录（见 [`docs/release.md`](docs/release.md)）；`tests/config.test.ts` 钉住 |
 | 版本号 bump | WorkBuddy Connector 上架包 `connector/` 也要同步：`connector-meta.json` 的 `version` + `mcp.json` 的 `args`（`agent-ex-mcp@<version>`）；`tests/connector-package.test.ts` 钉住。改了上架包内容需**重新提交审核** |

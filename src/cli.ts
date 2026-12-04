@@ -99,14 +99,18 @@ export function runConfig(args: string[]): number {
     // （原先恒为 true 的字段至少还骗得过眼睛，现在是真值却没人看）
     for (const e of l.executors) {
       const bad = e.bin_ok ? "" : `  ${ansi.red("(missing — not executable)")}`;
-      console.log(`  ${ansi.bold(ansi.cyan(e.name))}  bin=${e.bin}${bad}`);
+      // 只在显式指定时显示：auto 是缺省（探测），每个 executor 都印一行等于噪音
+      const compat = e.compat === "auto" ? "" : `  compat=${e.compat}`;
+      console.log(`  ${ansi.bold(ansi.cyan(e.name))}  bin=${e.bin}${compat}${bad}`);
     }
     console.log(`\n${ansi.bold("Notify:")}`);
     console.log(`  dry_run   ${l.notify.dry_run}${l.notify.dry_run ? `  ${ansi.yellow("(nothing is delivered)")}` : ""}`);
     console.log(`  keyword   ${l.notify.keyword}`);
     console.log(`  webhook   ${l.notify.webhook}`);
     console.log(`\n${ansi.bold("Defaults:")} profile=${l.defaults.profile}  timeout_sec=${l.defaults.timeout_sec}`);
-    console.log(`\n${ansi.dim(`Writable keys: ${Object.keys(WRITABLE).join(", ")}, executors.<name>.bin`)}`);
+    console.log(
+      `\n${ansi.dim(`Writable keys: ${Object.keys(WRITABLE).join(", ")}, executors.<name>.bin, executors.<name>.compat`)}`,
+    );
     console.log(`${ansi.dim(CMD)} agent-ex profile use <profile>  ${ansi.dim("(switch the default)")}`);
     console.log("");
     return 0;
@@ -115,7 +119,10 @@ export function runConfig(args: string[]): number {
   if (sub === "set") {
     const [key, value] = rest;
     if (!key || value === undefined) {
-      console.error(`usage: agent-ex config set <key> <value>\n  keys: ${Object.keys(WRITABLE).join(", ")}, executors.<name>.bin`);
+      console.error(
+        `usage: agent-ex config set <key> <value>\n  keys: ${Object.keys(WRITABLE).join(", ")}, ` +
+        `executors.<name>.bin, executors.<name>.compat`,
+      );
       return 2;
     }
     try {

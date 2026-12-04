@@ -4,9 +4,26 @@ import { BRAND } from "./brand.js";
 import { agentExHome, ensureRuntimeDirs } from "./paths.js";
 import { ZEN_FREE_PLACEHOLDER } from "./zen-free.js";
 
+/**
+ * opencode 适配模式（spec docs/specs/2026-12-03-opencode-version-detection.md §3）：
+ * `auto` = 探测 `bin run --help` 有没有 `--standalone`；`v1` / `v2` = 显式指定、**不探测**。
+ *
+ * 合法取值只写这一处：`opencode-compat.ts` 从这里 import，
+ * 免得「校验层认一套、决策层认另一套」（`compat: "v3"` 会被静默接受）。
+ */
+export type ExecutorCompat = "auto" | "v1" | "v2";
+export const COMPAT_VALUES: readonly ExecutorCompat[] = ["auto", "v1", "v2"];
+
+/** 形状判断：非法值一律不兜底成 auto（用户会以为自己配生效了）。 */
+export function isExecutorCompat(v: unknown): v is ExecutorCompat {
+  return typeof v === "string" && (COMPAT_VALUES as readonly string[]).includes(v);
+}
+
 export interface ExecutorConfig {
   bin: string;
   extra_flags?: string[];
+  /** 只对 opencode executor 有意义；缺省 = auto（探测）。env `AGENT_EX_OPENCODE_COMPAT` 优先。 */
+  compat?: ExecutorCompat;
 }
 export type ProfileCost = "free" | "metered";
 export interface ProfileConfig {
@@ -120,6 +137,7 @@ export type ConfigIssueCode =
   | "executors.empty"
   | "profiles.empty"
   | "executor.bin"
+  | "executor.compat"
   | "profile.executor"
   | "profile.path_dirs"
   | "profile.cost"
@@ -186,7 +204,8 @@ export function collectConfigIssues(cfg: unknown): ConfigIssue[] {
     });
   }
   for (const [name, raw] of Object.entries(executors)) {
-    const bin = asRecord(raw).bin;
+    const exec = asRecord(raw);
+    const bin = exec.bin;
     if (typeof bin !== "string" || bin === "") {
       issues.push({
         code: "executor.bin",
@@ -199,6 +218,20 @@ export function collectConfigIssues(cfg: unknown): ConfigIssue[] {
         code: "executor.bin",
         message: `executor "${name}" bin "${bin}" not found or not executable`,
         fix: `agent-ex config set executors.${name}.bin <path>`,
+        subject: name,
+      });
+    }
+    // compat 的非法值必须在**体检/启动期**就报出来：runner 读到非法值会 fail fast
+    // （任务直接 failed），不校验的话错误被推迟到第一个任务，而 doctor 还说"一切正常"。
+    // 未配置 = auto = 探测，不产出 issue（老配置零影响）。
+    if (exec.compat !== undefined && exec.compat !== null && !isExecutorCompat(exec.compat)) {
+      issues.push({
+        code: "executor.compat",
+        message:
+          `executor "${name}" has invalid compat ${JSON.stringify(exec.compat)} — ` +
+          `expected ${COMPAT_VALUES.map((v) => `"${v}"`).join(", ")}`,
+        // 修回 auto（探测）而不是猜一个版本：用户写错时最安全的默认就是"别管它"。
+        fix: `agent-ex config set executors.${name}.compat auto`,
         subject: name,
       });
     }

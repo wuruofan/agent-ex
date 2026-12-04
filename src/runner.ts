@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { openStore, type Task, type TaskPatch } from "./store.js";
 import { loadConfig, resolveEnvPlaceholders } from "./config.js";
 import { getExecutor } from "./executors/types.js";
+import { resolveExtraFlags, decideStandalone } from "./executors/opencode.js";
 import { isFileMutatingTool } from "./executors/file-tools.js";
 import { isQuotaSignal } from "./executors/quota.js";
 import { buildAgentEnv } from "./agent-env.js";
@@ -281,6 +282,24 @@ function costLabel(cost: string | undefined): string {
   return "未记录";
 }
 
+/**
+ * `buildAgentEnv` 的失败可诊断版本：`{env:VAR}` 缺失时它**抛错**，而这个抛点有两处
+ * （探测前、每次 attempt 前）。直接抛会冒泡到 `main().catch` 的 `process.exit(1)` ——
+ * 那条路径**不 finalize**，任务永远停在 `running`（就是 2026-11-15 那类「没人知道它没了」）。
+ * 所以统一转成结果值，由调用方落终态。
+ */
+function buildEnvOrError(
+  bin: string,
+  env: Record<string, string>,
+  pathDirs: string[] | undefined,
+): { ok: true; env: NodeJS.ProcessEnv } | { ok: false; message: string } {
+  try {
+    return { ok: true, env: buildAgentEnv(bin, env, pathDirs) };
+  } catch (e) {
+    return { ok: false, message: (e as Error).message };
+  }
+}
+
 async function main(): Promise<void> {
   const taskId = process.argv[2];
   if (!taskId) { console.error("usage: runner.ts <task_id>"); process.exit(2); }
@@ -323,6 +342,98 @@ async function main(): Promise<void> {
     void exitAfterNotify(store, task);
   });
 
+  // ── opencode compat（spec §5 / §6.4）──────────────────────────────────────
+  // 探**能力**不探版本：跑 `bin run --help`，合并 stdout+stderr 找 `--standalone`。
+  // 决策只经 extra_flags 这一个既有通道进 argv（`Executor.buildCommand` 签名不变）。
+  // 位置有三条硬要求：① spawn 之前；② 重试循环**之外**（探测失败不重试）；
+  // ③ 失败必须落**任务终态**（`finalize`），不能抛错 / process.exit ——
+  //    顶层兜底是 `main().catch(... exit(1))`，不调 finalize，任务会永远停在 running。
+  let effectiveExtraFlags = executorCfg.extra_flags ?? [];
+  /** 本次运行是否由 compat 追加了 `--standalone`（失败文案要自带这个旗标上下文，§5.5.1）。 */
+  let standaloneAppended = false;
+  if (executor.name === "opencode") {
+    const compat = await import("./opencode-compat.js");
+    const setting = compat.readCompatSetting({ env: process.env, configValue: executorCfg.compat });
+    if (!setting.ok) {
+      // 非法值 fail fast：静默当 auto 会让用户以为自己配生效了（§6.1）。
+      appendFileSync(task.log_path, JSON.stringify({
+        type: "_runner", event: "compat_probe", setting_ok: false,
+        bin: executorCfg.bin, result: null,
+        source: setting.source, value: setting.value, message: setting.message,
+      }) + "\n");
+      finalize(store, task, "failed", {
+        error: `${setting.message} — set it to ${compat.COMPAT_VALUES.join(" | ")}, or unset it`,
+      }, cfg);
+      void exitAfterNotify(store, task);
+      return;
+    }
+    const probeTimeoutMs = compat.probeTimeoutMs(process.env);
+    // 探测 env（spec §4.3）：与真正 spawn 的 **bin / cwd / PATH** 同构，但**不解析 zen-free 占位符**。
+    // 依据是实测（2026-12-04，1.19.6 与 2.4.4 各三种 OPENCODE_CONFIG_CONTENT：正常 / `{model:zen-free}`
+    // / 不存在的 `{env:VAR}`）：`run --help` 的输出逐字节相同、exit 0 —— help 根本不读配置。
+    // 而 `resolveZenFreeEnv` **没有缓存**（每次调用都是一次最长 5s 的网络往返），
+    // 探测前解析一次纯属白付。
+    // 只为 `auto` 构造：显式 v1/v2 不探测，也就不该为它解析 `{env:VAR}` 占位符。
+    let probeEnv: NodeJS.ProcessEnv | null = null;
+    if (setting.compat === "auto") {
+      const built = buildEnvOrError(executorCfg.bin, profileEnv, pathDirs);
+      if (!built.ok) {
+        // `{env:VAR}` 缺失是配置错误，不是探测失败 —— 但同样必须落**任务终态**：
+        // 抛出去会走到 `main().catch` 的 process.exit(1)，任务永远停在 running。
+        appendFileSync(task.log_path, JSON.stringify({
+          type: "_runner", event: "compat_probe", setting_ok: true, compat: setting.compat,
+          bin: executorCfg.bin, result: null, source: setting.source, reason: "env",
+        }) + "\n");
+        finalize(store, task, "failed", { error: `cannot build the worker environment: ${built.message}` }, cfg);
+        void exitAfterNotify(store, task);
+        return;
+      }
+      probeEnv = built.env;
+    }
+    const decision = await compat.resolveCompat({
+      compat: setting.compat,
+      source: setting.source,
+      probe: () =>
+        compat.probeCompat({
+          bin: executorCfg.bin,
+          cwd: task.project_path,
+          env: probeEnv ?? undefined,
+          timeoutMs: probeTimeoutMs,
+        }),
+    });
+    if (decision.verdict === null) {
+      appendFileSync(task.log_path, JSON.stringify({
+        type: "_runner", event: "compat_probe", setting_ok: true, compat: setting.compat,
+        bin: executorCfg.bin, result: null,
+        source: decision.source, reason: decision.probe?.reason ?? null,
+      }) + "\n");
+      finalize(store, task, "failed", {
+        error: compatProbeFailureMessage(executorCfg.bin, decision.probe, probeTimeoutMs),
+      }, cfg);
+      void exitAfterNotify(store, task);
+      return;
+    }
+    // 判定式只有一份（`decideStandalone`，spec §6.4）：runner 与 buildResolvedArgv 共用它。
+    const standalone = decideStandalone(setting.compat, decision.probe?.verdict ?? null);
+    const resolved = resolveExtraFlags(effectiveExtraFlags, standalone);
+    effectiveExtraFlags = resolved.flags;
+    standaloneAppended = standalone && !resolved.suppressedByServer;
+    appendFileSync(task.log_path, JSON.stringify({
+      type: "_runner", event: "compat_probe", setting_ok: true, compat: setting.compat,
+      bin: executorCfg.bin, result: decision.verdict,
+      source: decision.source,
+      standalone: standaloneAppended, suppressed_by_server: resolved.suppressedByServer,
+    }) + "\n");
+    if (resolved.suppressedByServer) {
+      // 2.x 实测 `--server` 与 `--standalone` 互斥（cannot be combined）⇒ 尊重用户显式指定的 server。
+      appendFileSync(task.log_path, JSON.stringify({
+        type: "_runner", event: "compat_server_override",
+        note: "compat decided v2, but extra_flags already specify --server; --standalone was not appended "
+          + "(opencode rejects combining --server with --standalone)",
+      }) + "\n");
+    }
+  }
+
   // 配额/限流告警单任务只推一次（任务级去重，不依赖 DB 字段）。
   // runner 崩了 SIGTERM 整体收尾不再触发告警，故无需持久化。
   let quotaWarned = false;
@@ -353,7 +464,7 @@ async function main(): Promise<void> {
       // opencode 会把它当 prompt 吞掉 → 参数解析失败、打 help、exit 1（2026-10-08 e2e 实测）。
       // claude CLI 忽略位置参数，所以这个 bug 一直潜伏、只有 opencode 暴露。
       // 故这里必须切掉 argv[0] 再交给 spawn。
-      const fullArgv = executor.buildCommand(executorCfg.bin, executorCfg.extra_flags ?? [], task.session_id ?? undefined);
+      const fullArgv = executor.buildCommand(executorCfg.bin, effectiveExtraFlags, task.session_id ?? undefined);
       // 守卫：executor 若返回 [bin, bin, ...] 这类重复，去掉多余的前导bin（否则同样会被当位置参数）。
       const argv = fullArgv[0] === executorCfg.bin ? fullArgv.slice(1) : fullArgv;
       if (argv[0] === executorCfg.bin) {
@@ -564,7 +675,15 @@ async function main(): Promise<void> {
       activeModel = resolved.model;
       appendFileSync(task.log_path, JSON.stringify({ type: "_runner", event: "zen_model", attempt, model: resolved.model, excluded: [...zenExcluded] }) + "\n");
     }
-    outcome = await runAgent(attempt, buildAgentEnv(executorCfg.bin, resolved.env, pathDirs));
+    const envBuilt = buildEnvOrError(executorCfg.bin, resolved.env, pathDirs);
+    if (!envBuilt.ok) {
+      // 同 `buildEnvOrError` 的注释：这条抛点在重试循环里，抛出去同样会漏掉 finalize。
+      // 瞬时错误才重试；`{env:VAR}` 缺失重试多少次都一样 ⇒ 直接落 failed，不浪费退避。
+      finalize(store, task, "failed", { error: `cannot build the worker environment: ${envBuilt.message}` }, cfg);
+      void exitAfterNotify(store, task);
+      return;
+    }
+    outcome = await runAgent(attempt, envBuilt.env);
     const finalText = (outcome.resultText ?? outcome.lastAssistantText ?? "").trim();
     if (outcome.stalled) break;           // 首步无输出（多半是额度/限流耗尽）：重试只是白等
     if (outcome.timedOut) break;           // 真超时，不是 API 瞬时错误
@@ -610,11 +729,11 @@ async function main(): Promise<void> {
       finalize(store, task, "needs_input", { question: trunc(question), result: trunc(finalText) }, cfg);
     }
   } else if (o.resultIsError) {
-    finalize(store, task, "failed", { error: trunc(o.stderrTail || finalText || "agent reported error"), result: trunc(finalText) }, cfg);
+    finalize(store, task, "failed", { error: trunc(withStandaloneContext(standaloneAppended, o.code, o.stderrTail || finalText || "agent reported error")), result: trunc(finalText) }, cfg);
   } else if (o.code === 0 && finalText) {
     finalize(store, task, "completed", { result: trunc(finalText) }, cfg);
   } else {
-    finalize(store, task, "failed", { error: trunc(o.stderrTail || `agent exited with code ${o.code ?? "?"}`) }, cfg);
+    finalize(store, task, "failed", { error: trunc(withStandaloneContext(standaloneAppended, o.code, o.stderrTail || `agent exited with code ${o.code ?? "?"}`)) }, cfg);
   }
 }
 
@@ -663,6 +782,44 @@ function readRoundInput(logPath: string, round: number): string | null {
 
 function trunc(s: string, max = MAX_RESULT_LEN): string {
   return s.length > max ? s.slice(0, max) + "…(truncated)" : s;
+}
+
+/**
+ * 探测失败的任务级文案（spec §5.3）：**三种失败分开报** —— 用户的下一步动作完全不同。
+ * 三条都必须带 bin 路径与逃生口令：这是 D3「fail fast」的真实代价，
+ * 只给一句"probe failed"用户无从下手。
+ */
+function compatProbeFailureMessage(
+  bin: string,
+  probe: { stderr: string; reason?: string } | undefined,
+  timeoutMs: number,
+): string {
+  const tail = probe?.stderr.trim() ? trunc(probe.stderr.trim(), 500) : "(no stderr)";
+  const escape =
+    `To skip probing, set it explicitly: AGENT_EX_OPENCODE_COMPAT=v1 (or v2), ` +
+    `or agent-ex config set executors.opencode.compat v1`;
+  if (probe?.reason === "spawn") {
+    return `opencode compat probe could not start bin "${bin}": ${tail} — fix the bin path first (agent-ex config set executors.opencode.bin <path>). ${escape}`;
+  }
+  if (probe?.reason === "timeout") {
+    return `opencode compat probe timed out after ${timeoutMs}ms for bin "${bin}" (raise it with AGENT_EX_OPENCODE_PROBE_TIMEOUT_MS). ${escape}`;
+  }
+  return `opencode compat probe failed for bin "${bin}" ("${bin} run --help" exited non-zero or printed nothing): ${tail}. ${escape}`;
+}
+
+/**
+ * compat 追加了 `--standalone` 之后的非 0 退出：文案**自带旗标上下文**（spec §5.5.1）。
+ *
+ * 为什么不能靠 CLI 原文：1.x 拒绝该 flag 时只是「打帮助 + exit 1」，而 `stderrTail` 只留末 2048B
+ * ⇒ 帮助的首行（`opencode run [message..]`）被截掉，落进 error 的是选项列表的中段残片，
+ * 既没有 "opencode run" 也没有 "unknown option" 字样（1.x 全文里根本没有这类措辞）。
+ */
+function withStandaloneContext(standaloneAppended: boolean, code: number | null, tail: string): string {
+  if (!standaloneAppended || code === 0) return tail;
+  return (
+    `opencode exited ${code ?? "?"} after "--standalone" was appended — this bin may be 1.x, which rejects it ` +
+    `(set AGENT_EX_OPENCODE_COMPAT=v1 / agent-ex config set executors.opencode.compat v1 to skip probing): ${tail}`
+  );
 }
 
 /**

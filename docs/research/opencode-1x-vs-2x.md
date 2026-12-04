@@ -1,0 +1,228 @@
+# opencode 1.x ↔ 2.x 差异清单（集成方视角）
+
+- 最后实测：2026-12-03
+- 实测版本：**1.19.6**（npm `opencode-ai`，该包已停更）· **2.4.4**（npm `@opencode/cli`，
+  `npm view @opencode/cli version` 于 2026-12-03 即为 2.4.4）
+- 用途：上游差异的**单一事实来源**。本文不绑定任何具体集成方；agent-ex 的落点见
+  [`2026-12-03-opencode-2.0-impact.md`](./2026-12-03-opencode-2.0-impact.md)。
+- 标记：✅ 本机实测 · 📄 官方 help/文档口径 · ❓ 未验证（不要当事实用）
+- 复现环境（含 2.x 的临时安装目录 `oc2`）：见文末**附录 A**
+
+> 维护约定：这是「随上游版本更新而维护」的对照表，不加日期前缀。每次实测新版本，改版本号与对应行。
+> 只写**上游事实**；「我们因此要改什么」写进集成方的 impact / spec，不写这里。
+
+## 0. 一句话结论
+
+2.0 是架构级重写（**包名、进程模型、日志、事件字段、CLI 面**都变了），但 `run` 主链路仍在。
+集成方真正会踩的只有 5 个点：
+
+1. 包名与 `--version` 输出格式变了 → 版本判断失效；
+2. 默认从「每次拉起本地 server」变成「连用户级共享 service」→ env / cancel 语义失效；
+3. `tool_use` 路径字段 `filePath` → `path`；
+4. `models` 不再接受 provider 位置参数；
+5. 日志 `session.id=` → `sessionID=`，错误措辞换了一套。
+
+## 1. 身份与安装
+
+| | 1.x（实测 1.19.6） | 2.x（实测 2.4.4） |
+| :-- | :-- | :-- |
+| npm 包名 | `opencode-ai` | **`@opencode/cli`** |
+| 仓库 | 未在 npm 元数据里声明 | **`anomalyco/opencode`**（package.json 实测） |
+| 声明的 bin | `opencode` | `opencode` + `opencode2` |
+| `--version` 输出 | `1.19.6` | **`opencode v2.4.4`** |
+| 安装体积 | ~174 MB | **~231 MB**（原生二进制 + 12 个平台 optionalDependencies） |
+| postinstall | 无 | **有**（`node ./postinstall.mjs`） |
+
+**要点**：`opencode-ai` 停在 1.19.6（不再跟进）；2.x 是另一个包名。
+`--version` 多了 `opencode v` 前缀 ⇒ 任何「精确字符串比较」都必须先归一化（正则取第一个 `\d+\.\d+\.\d+`）。
+`.version` 之类的版本戳只该存**裸版本号**。
+
+## 2. 进程模型（最容易被低估的一节）
+
+| | 1.x | 2.x |
+| :-- | :-- | :-- |
+| 默认 server | 每次 `run` 拉起本地 server，`--port` 默认随机 | **发现或自动启动用户级共享 service** |
+| 连已有 server | `--attach <url>`（+ `--password` / `--username`） | `--server <url>` |
+| 强制私有 | 默认即私有 | **`--standalone`** |
+| server 生命周期 | 随 client 结束 | service 常驻，client 退出不影响它 |
+| env 继承 | 同进程，天然继承 | 共享 service **不继承 client env**（需 `service set env`）；`--standalone` 才继承 |
+
+### 2.1 实测证据（2026-12-03，2.4.4 / macOS arm64）
+
+- ✅ `--standalone` 下进程树为 `opencode run …` → `opencode.exe serve --stdio --port 0`（子进程）。
+  `SIGTERM` 掉 client 后，子进程**一并消失** ⇒ 杀进程树即可取消任务。
+- ✅ 共享 service 是独立进程 `opencode.exe serve --service`，**client 被杀它仍存活**。
+- ⚠️ **残留 service 存在时，非 standalone 的 `run` 直接 `exit 137`、stdout 全空**；
+  杀掉该 service 后同一命令立即正常。这是**静默死**：调用方只能看到「零输出 + 异常退出码」，
+  无法自诊断。⇒ 依赖默认行为是不可靠的。
+- ✅ `--standalone` **不隔离数据目录**：写入的仍是同一个
+  `~/.local/share/opencode/opencode.db`（实测 WAL 1.86 MB → 2.19 MB；该库已 3.35 GB）。
+  它是「私有 server + 共享 DB」，不是沙箱。
+- ✅ 私有 server 仍**继承 `HOME`** ⇒ 全局 `~/.config/opencode/` 的配置与插件照旧加载
+  （每次 `run` 3 条 `Plugin must export a default` WARN）。「私有」≠「干净环境」。
+- ✅ 3 个并发 `--standalone` 任务全部 exit 0，无 `database is locked`（规模有限，别外推）。
+- ✅ 端到端耗时 2.8–4.0 s（含一次免费模型调用）⇒ 私有 server 启动税可接受。
+
+> 结论（给集成方）：**要确定性，就显式加 `--standalone`**。想真正隔离，得同时管 env 与数据目录；
+> 而数据目录里放着凭据（`~/.local/share/opencode/auth.json` 实测存在），不能随手改 `XDG_DATA_HOME`。
+
+## 3. CLI 面
+
+### 3.1 `run` 的 flag 对照
+
+| flag | 1.x | 2.x | 说明 |
+| :-- | :-- | :-- | :-- |
+| `--session` / `-s` | ✅ | ✅ | 语义一致 |
+| `--continue` / `-c` | ✅ | ✅ | |
+| `--fork` | ✅ | ✅ | |
+| `--model` / `-m` | ✅ `provider/model` | ✅ `provider/model#variant` | **variant 并进 `-m`**，`--variant` 被移除 |
+| `--agent` | ✅ | ✅ | |
+| `--format` | ✅ `default\|json` | ✅ `default\|json` | 主链路未变 |
+| `--file` / `-f` | ✅ **array** | ✅ **单值 string** | 多文件要重复传 |
+| `--title` | ✅ | ✅ | |
+| `--thinking` | ✅ | ✅ | |
+| `--auto` | ✅ | ✅ | |
+| `--archived` | ✗ | ✅ | 2.x 新增：脚本任务不进 session 列表 |
+| `--worktree` / `-w` | ✗ | ✅ | 2.x 新增 |
+| `--standalone` | ✗（传了 **exit 1**） | ✅ | 唯一的**必须区分**的差异 |
+| `--server <url>` | ✗（对应 1.x `--attach`） | ✅ | 全局 flag |
+| `--pure` | ✅ 不带外部插件 | **✗** | 见 §6 插件 |
+| `--command` | ✅ | ✗ | |
+| `--attach` / `--password` / `--username` | ✅ | ✗（→ `--server`） | |
+| `--port` | ✅ 本地 server 端口 | ✗（→ `service` / `--standalone`） | |
+| `--dir` | ✅ | ✗（→ 顶层的 `[<directory>]` 位置参数） | |
+| `--interactive` / `-i` | ✅ | ✗ | |
+| `--print-logs` / `--log-level` | `run` 的局部 flag | **全局 flag** | 位置变了；`--log-level` 的 choices 也不同（1.x `DEBUG\|INFO\|WARN\|ERROR`，2.x `all\|trace\|debug\|info\|warn\|warning\|error\|fatal\|none`） |
+
+**坏参数的行为**：✅ 1.x 收到 `--standalone` → 打印 `run` 帮助并 **exit 1**（响亮失败，可诊断）。
+❓ 2.x 收到 1.x 专有 flag（如 `--port`）时的行为未逐一实测。
+
+### 3.2 子命令增删
+
+- 1.x 有、2.x 未见：`attach`、`web`、`export`、`import`、`github`、`pr`、`db`、`completion`；`providers` → 改名 `auth`。
+- 2.x 新增：`api`、`service`（管理常驻 server）、`reload`、`machine`、`pair`、`mini`；`serve` 改为「v2 API + web server」。
+- ✅ `models`：1.x 是 `models [provider]`（provider **可选**）；2.x **不接受任何位置参数**
+  （`opencode models opencode` → `Unexpected positional argument` + exit 1）。
+  ⇒ `[bin, "models"]` 在两版都成立；带 provider 只在 1.x 成立。
+
+### 3.3 `--help` 的输出流向两版相反（✅ 实测，探测场景的坑）
+
+| | stdout | stderr | exit | 含 `--standalone` |
+| :-- | :-- | :-- | :-- | :-- |
+| 1.19.6 `opencode --help` | **0 字节** | 4278 字节 | 0 | 否 |
+| 2.4.4 `opencode --help` | 2367 字节 | 0 字节 | 0 | 是（2 处） |
+
+- 1.x（Bun 单文件 CLI）把 help 写 stderr；2.x 写 stdout。**只读 stdout 的探测在 1.x 上拿到空串。**
+- `run` 层的错误也走 stderr：1.x `opencode run --standalone ...` → stdout 0 字节、
+  stderr 2952 字节（首行 `opencode run [message..]`）、exit 1。所以「参数错误」不会污染 stdout 事件流。
+- 耗时：1.x ≈ 0.25–0.29s、2.x ≈ 0.05s（❓ 是否联网/写状态未做隔离验证）。
+
+## 4. stdout 事件契约（`--format json`）
+
+顶层结构未变：`{type, sessionID, part}`。差异在**内层字段**：
+
+| 项 | 1.x | 2.x |
+| :-- | :-- | :-- |
+| `text` 事件 | 整段快照 | ✅ 仍是整段快照 |
+| `step_finish` | 无 `text` | ✅ 仍无 `text`（只有 `reason` / `tokens` / `cost`） |
+| `tool_use` 路径 | `part.state.input.filePath` | ✅ **`part.state.input.path`**（read/write/edit 一致） |
+| 工具名 | `bash` | ✅ **`shell`**；`read`/`write`/`edit` 未变 |
+| part 标识 | `part.id` = `prt_*`，`part.callID` = `call_*` | ⚠️ 部分事件新增 `partID` = `prt_*`，而 `part.id` 变成 **call id**（单样本） |
+| 错误事件 | `error.data.{message,statusCode,isRetryable}` | ✅ **`error.{type,message}`**（如 `provider.no-route`），`statusCode` 可能缺失 |
+
+> 解析建议：**字段兼容读取，不要按版本分支**。`input.path ?? input.filePath ?? input.file_path`
+> 的降级顺序对两版都成立，且对未来版本更宽容。
+
+## 5. 日志
+
+| 项 | 1.x | 2.x |
+| :-- | :-- | :-- |
+| 路径 | `$XDG_DATA_HOME/opencode/log/opencode.log`（默认 `~/.local/share/...`） | ✅ 同一路径 |
+| session 字段 | `session.id=ses_…` | ✅ 部分行为 **`sessionID=ses_…`**（无点、驼峰）；INFO 行常**不带** session 字段，session 也可能只出现在 `http.url=/api/…/session/ses_…` |
+| 角色字段 | 无 | 新增 `role=cli` / `role=server` |
+| HTTP 观测 | 无 | 新增 `http.span` / `http.method` / `http.url` / `http.status` |
+| 启动行 | 无固定形态 | ✅ **`message="cli starting" version=2.4.4 … args="[…]"`**（2.x 独有，可作为版本指纹） |
+| 终态错误措辞 | `message="stream error"` | 至少出现 `message="Failed to drain Session"`（❓ taxonomy 未采全） |
+
+> 结论：任何「按 session 过滤日志」的实现都要同时认 `session.id=` 与 `sessionID=`；
+> 任何「按措辞判断终态」的实现都要准备两套措辞，**且不要把措辞当唯一判据**。
+
+## 6. 配置与环境变量
+
+- 配置文件：`opencode.json(c)` 两版都读；2.x 把 V1 配置「读入并在内存归一化」📄。
+- `OPENCODE_CONFIG_CONTENT`：两版都支持；✅ 实测在 2.x `--standalone` 下**确实生效**
+  （只靠它指定 model 即可跑通，无需 `-m`）。
+- `OPENCODE_SERVER_USERNAME`：2.x 移除 📄（与 `--username` 消失一致）。
+- **插件开关是能力回退**：1.x 有 `--pure` 与 `OPENCODE_DISABLE_DEFAULT_PLUGINS`；
+  2.x 的 `--help` 与二进制里都**找不到**等价物（❓ 可能改由 config 的 plugin 列表控制）。
+- env 差集（⚠️ 用 `strings` 提取，只能证明「存在」；「消失」列需配合 help 佐证，不要单独引用）：
+
+| 仅 2.x | 仅 1.x（疑似移除，❓） |
+| :-- | :-- |
+| `OPENCODE_CLI_CONFIG_CONTENT`、`OPENCODE_FLAGS`、`OPENCODE_LOG_LEVEL`、`OPENCODE_DISABLE_FREE_MODELS`、`OPENCODE_DISABLE_GZIP`、`OPENCODE_MODELS_PATH`、`OPENCODE_MODELS_URL`、`OPENCODE_SESSION_ID`、`OPENCODE_SIMULATE`、`OPENCODE_WORKTREE_*`、`OPENCODE_PTY_*` | `OPENCODE_PURE`、`OPENCODE_DISABLE_DEFAULT_PLUGINS`、`OPENCODE_AUTH_CONTENT`、`OPENCODE_PERMISSION`、`OPENCODE_CONSOLE_TOKEN`、`OPENCODE_AUTO_SHARE`、全部 `OPENCODE_EXPERIMENTAL_*`（background subagents / code mode / plan mode / websockets …） |
+
+> 其中 `OPENCODE_PERMISSION` 与 `OPENCODE_AUTH_CONTENT` 的消失影响最大（权限与凭据注入方式变了），
+> 但尚未验证新的替代路径 —— 有依赖的话必须先实测。
+
+## 7. 行为 / 语义变化（都需要单独 e2e，不要靠推断）
+
+- **权限**：2.x `external_directory` 默认 allow（1.x 会 ask）📄。`--auto` 两版都在，但安全边界口径变了。
+- **指令发现**：2.x 按目录逐级发现 `AGENTS.md`，`CLAUDE.md` 回退也按目录；1.x 是全局首个命中 📄。
+- **后台子代理 / Code Mode**：2.x 子代理默认后台执行、MCP 默认走 Code Mode 📄 ⇒ 可能改变
+  「`run` 何时退出」与「`tool_use` 是否逐个出现」（❓ 影响任务完成判定与文件清单）。
+- **配置归一化**：V1 配置里的 `small_model` 映射到 title agent 📄。
+
+## 8. 集成方检查清单
+
+- [ ] 版本字符串归一化（正则取 `\d+\.\d+\.\d+`），版本戳只存裸版本
+- [ ] 包名按 major 映射：`>=2 → @opencode/cli`，否则 `opencode-ai`
+- [ ] **2.x 的 `run` 必须带 `--standalone`**（否则挂共享 service，静默出错），且参数错误/探测失败时必须**响亮失败**（不要退化成「成功但无输出」）
+- [ ] 若用 `--help` 探测能力：**合并 stdout + stderr**（1.x 的 help 全在 stderr、2.x 全在 stdout，✅ 实测；只读 stdout 会在 1.x 上拿到空串）
+- [ ] `tool_use` 路径按 `path → filePath → file_path` 兼容读取
+- [ ] `models` 不带位置参数
+- [ ] 日志同时认 `session.id=` 与 `sessionID=`
+- [ ] 错误事件同时认 `error.data.message` 与 `error.message`
+- [ ] 不把「stdout 为空」当作唯一存活判据（2.x 有 137 静默死）
+- [ ] 若依赖凭据/权限注入，先确认 2.x 的替代路径（`OPENCODE_AUTH_CONTENT` / `OPENCODE_PERMISSION` 已消失）
+
+## 9. 未验证清单（别当事实用）
+
+1. 2.x 免费额度耗尽时的日志形态与 taxonomy（只采到 `Failed to drain Session`）。
+2. 共享 service 是否存在「client env 透传」机制（文档口径：没有）。
+3. 2.x `--standalone` 下 DB 并发写的规模上限（只压到 3 并发）。
+4. 2.x 是否还能关闭插件（`--pure` / `OPENCODE_DISABLE_DEFAULT_PLUGINS` 的替代）。
+5. `@opencode/cli` 的 postinstall 在各 npm `allowScripts` 策略下是否被拦。
+6. 1.x 专有 flag 传给 2.x 时的具体报错形态。
+7. 后台子代理 / Code Mode 对退出时机与 `tool_use` 粒度的影响。
+
+## 附录 A：复现环境（2026-12-03 实测基线）
+
+| | 版本 | bin | `--version` 输出 |
+| :-- | :-- | :-- | :-- |
+| 1.x | `1.19.6` | `~/.opencode/bin/opencode` | `1.19.6` |
+| 2.x | `2.4.4` | `$TMP/node_modules/.bin/opencode` | `opencode v2.4.4` |
+
+2.x 的临时安装目录（本文所有 ✅ 结论都出自这里）：
+
+```bash
+TMP=/var/folders/ls/bl6x1sd16rg8fmj9qb36n3c80000gn/T/opencode/oc2
+
+npm install --prefix "$TMP" --no-save --no-audit --no-fund \
+  @opencode/cli@2.4.4 --registry https://registry.npmmirror.com
+
+"$TMP/node_modules/.bin/opencode" --version   # → opencode v2.4.4
+```
+
+注意：
+
+- `--prefix "$TMP"` 只建 `node_modules/` 与 `.package-lock.json`，**不生成 `package.json`**；
+  删目录即卸载，不写全局 PATH、不动系统里已有的 `opencode`。
+- 该路径在 macOS 的 per-user temp（`/var/folders/.../T/`）下，**会被系统清理**。
+  需要复现时重跑上面那条 `npm install`；引用它时请连版本号一起写（`oc2` = 2.4.4）。
+- 安装时 npm 报 `install scripts not yet covered by allowScripts` 警告，macOS arm64 仍装出可用的
+  原生二进制（包内自带 + 平台 optionalDependencies）；其他平台的 `allowScripts` 行为 ❓ 未验证。
+- **「临时安装」≠「隔离运行」**：2.x 仍读写 `~/.local/share/opencode/`（DB、`auth.json`、日志），
+  与 1.x 共用 —— 所以 §2 的结论（共用 DB、继承 `HOME`、残留 service 静默 137）都是在
+  「同一台机器的真实环境」里测出来的，不是干净容器。
+- 2.x 的 `serve --service` 可能被系统/上游留在后台。复现「非 standalone 静默 137」时需要它；
+  不需要时用 `$TMP/node_modules/.bin/opencode service status` 查看、`kill` 对应 pid 清掉。

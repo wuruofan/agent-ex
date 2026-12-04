@@ -8,7 +8,8 @@
  *
  * ⚠️ 写入口刻意只接受**白名单**（D5/D10）：
  *  - 固定键：`notify.dry_run` / `notify.keyword` / `defaults.timeout_sec`；
- *  - 模式键：`executors.<name>.bin`（<name> 必须已存在、值必须可执行）。
+ *  - 模式键：`executors.<name>.bin`（<name> 必须已存在、值必须可执行）、
+ *    `executors.<name>.compat`（<name> 必须已存在、值必须是 auto|v1|v2）。
  * 任意点路径写入意味着一次手抖就能写出语法错误或语义错误的 config，
  * 而这类错误往往到派发任务时才暴露。
  *
@@ -23,7 +24,10 @@ import {
   validateConfig,
   resolveBinPath,
   effectiveProfileCost,
+  isExecutorCompat,
+  COMPAT_VALUES,
   type Config,
+  type ExecutorCompat,
   type ProfileCost,
 } from "./config.js";
 import { parseOpencodeModel } from "./model-check.js";
@@ -47,6 +51,16 @@ export const WRITABLE: Record<string, { type: "boolean" | "string" | "integer"; 
  * 值必须能通过 `resolveBinPath`（写一个不可执行的路径正是在重犯要修的错）。
  */
 const EXECUTOR_BIN_KEY = /^executors\.([^.]+)\.bin$/;
+
+/**
+ * 模式键：`executors.<name>.compat` —— opencode 版本适配模式的**逃生舱**写入口。
+ *
+ * 为什么需要它（spec §5.1 / §6.3）：探测失败（wrapper 脚本不认 `--help`、bin 换了版本）时，
+ * 用户唯一的出路是显式指定 `v1` / `v2`；没有写入口就只能手改 config.json。
+ * 两条约束与 bin 键同形：`<name>` 必须**已存在**（不静默创建 executor），
+ * 值必须是 `auto|v1|v2`（非法值会让每个任务 fail fast，绝不能写进盘）。
+ */
+const EXECUTOR_COMPAT_KEY = /^executors\.([^.]+)\.compat$/;
 
 /** profile 的 env key 规则：大写字母开头，只含大写字母/数字/下划线。 */
 const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/;
@@ -72,7 +86,7 @@ export interface ConfigListResult {
     /** 有效成本：声明的值有效时用它，否则走 effectiveProfileCost 的结构化判定。 */
     cost: ProfileCost;
   }>;
-  executors: Array<{ name: string; bin: string; bin_ok: boolean }>;
+  executors: Array<{ name: string; bin: string; bin_ok: boolean; compat: ExecutorCompat }>;
   notify: { dry_run: boolean; keyword: string; webhook: string };
   defaults: { profile: string; timeout_sec: number };
 }
@@ -126,6 +140,9 @@ export function listConfig(home: string = agentExHome()): ConfigListResult {
       name,
       bin: e.bin,
       bin_ok: resolveBinPath(e.bin) !== null,
+      // 缺省展示 auto（= 探测）；手改的坏值按 auto 展示、不把坏值带进 UI
+      // （与 path_dirs / cost 同策略；真正的报错在 collectConfigIssues / doctor）。
+      compat: isExecutorCompat(e.compat) ? e.compat : "auto",
     })),
     notify: {
       dry_run: c.notify?.dry_run ?? true,
@@ -134,6 +151,15 @@ export function listConfig(home: string = agentExHome()): ConfigListResult {
     },
     defaults: { profile: c.defaults?.profile ?? "", timeout_sec: c.defaults?.timeout_sec ?? 0 },
   };
+}
+
+/** 两个模式键共用的前置：executor 必须已存在（写入口不静默创建 executor）。 */
+function requireExecutor(c: Config, name: string): void {
+  if (c.executors?.[name]) return;
+  throw new Error(
+    `Unknown executor "${name}" — existing: ${Object.keys(c.executors ?? {}).join(", ") || "(none)"}; ` +
+    `this command cannot create an executor — run "agent-ex profile create <builtin>" first`,
+  );
 }
 
 /**
@@ -148,12 +174,7 @@ export function setConfigValue(home: string, key: string, rawValue: string): { k
   const m = EXECUTOR_BIN_KEY.exec(key);
   if (m) {
     const name = m[1];
-    if (!c.executors?.[name]) {
-      throw new Error(
-        `Unknown executor "${name}" — existing: ${Object.keys(c.executors ?? {}).join(", ") || "(none)"}; ` +
-        `this command cannot create an executor — run "agent-ex profile create <builtin>" first`,
-      );
-    }
+    requireExecutor(c, name);
     const value = rawValue.trim();
     if (value === "") throw new Error(`"${key}" expects a non-empty path, got ""`);
     if (resolveBinPath(value) === null) {
@@ -164,11 +185,28 @@ export function setConfigValue(home: string, key: string, rawValue: string): { k
     return { key, value };
   }
 
+  // ---- 模式键：executors.<name>.compat ----
+  const mc = EXECUTOR_COMPAT_KEY.exec(key);
+  if (mc) {
+    const name = mc[1];
+    requireExecutor(c, name);
+    const value = rawValue.trim();
+    // 不做大小写/别名宽容：`V2` / `1` / `true` 写进盘就是非法值，
+    // 而 runner 读到非法值会 fail fast ⇒ 必须在写入口就挡住。
+    if (!isExecutorCompat(value)) {
+      throw new Error(`"${key}" expects one of ${COMPAT_VALUES.join(" | ")}, got "${rawValue}"`);
+    }
+    c.executors[name].compat = value;
+    writeConfig(home, c);
+    return { key, value };
+  }
+
   // ---- 固定键 ----
   const spec = WRITABLE[key];
   if (!spec) {
     throw new Error(
-      `Unknown key "${key}" — writable keys: ${Object.keys(WRITABLE).join(", ")}, executors.<name>.bin`,
+      `Unknown key "${key}" — writable keys: ${Object.keys(WRITABLE).join(", ")}, ` +
+      `executors.<name>.bin, executors.<name>.compat`,
     );
   }
   let value: unknown;

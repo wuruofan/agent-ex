@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getExecutor } from "../src/executors/types.js";
-import { opencodeLogPath, parseErrorLogLine, resolveExtraFlags, buildResolvedArgv } from "../src/executors/opencode.js";
+import { opencodeLogPath, parseErrorLogLine, resolveExtraFlags, buildResolvedArgv, decideStandalone } from "../src/executors/opencode.js";
 
 const here = join(fileURLToPath(import.meta.url), "..");
 // fixture = opencode v1.18.33 `opencode run --format json --auto` 的真实 stdout 裁剪（2026-10-08）。
@@ -236,3 +236,115 @@ describe("opencode 外部日志错误", () => {
 });
 
 // ── compat 的 argv 落点（spec §6.4）：决策只经由 extra_flags 这一个既有通道进 argv ──
+
+describe("resolveExtraFlags：--standalone 的去重与互斥", () => {
+  it("standalone=false ⇒ 原样返回（不改用户的 flags）", () => {
+    expect(resolveExtraFlags(["--auto"], false)).toEqual({ flags: ["--auto"], suppressedByServer: false });
+  });
+
+  it("standalone=true ⇒ 末尾追加一次", () => {
+    expect(resolveExtraFlags(["--auto"], true)).toEqual({ flags: ["--auto", "--standalone"], suppressedByServer: false });
+  });
+
+  it("用户手写过 --standalone ⇒ 剔除后只追加一次（不重复）", () => {
+    expect(resolveExtraFlags(["--auto", "--standalone"], true).flags).toEqual(["--auto", "--standalone"]);
+    expect(resolveExtraFlags(["--standalone", "--auto"], true).flags).toEqual(["--auto", "--standalone"]);
+  });
+
+  it("--standalone=* 形式同样剔除（1.x 不认任何形式）", () => {
+    expect(resolveExtraFlags(["--standalone=false", "--auto"], false).flags).toEqual(["--auto"]);
+    expect(resolveExtraFlags(["--standalone=<bool>"], true).flags).toEqual(["--standalone"]);
+  });
+
+  it("standalone=false 时用户写的 --standalone 也必须剔除（否则 1.x 仍 exit 1）", () => {
+    expect(resolveExtraFlags(["--auto", "--standalone"], false).flags).toEqual(["--auto"]);
+  });
+
+  it("extra_flags 里有 --server ⇒ 不追加并标记（2.x 实测两者互斥：cannot be combined）", () => {
+    const r = resolveExtraFlags(["--server", "http://x"], true);
+    expect(r.flags).toEqual(["--server", "http://x"]);
+    expect(r.suppressedByServer).toBe(true);
+    expect(resolveExtraFlags(["--server=http://x"], true).suppressedByServer).toBe(true);
+  });
+});
+
+describe("buildResolvedArgv：决策落成 argv", () => {
+  const bin = "/usr/local/bin/opencode";
+
+  it("auto + 探到 v1 ⇒ argv 与改造前逐字相同（回归承诺）", () => {
+    expect(buildResolvedArgv({ bin, compat: "auto", probed: "v1", extraFlags: ["--auto"] }))
+      .toEqual([bin, "run", "--format", "json", "--auto"]);
+  });
+
+  it("续跑时 --session 的位置不变", () => {
+    expect(buildResolvedArgv({ bin, compat: "auto", probed: "v1", extraFlags: ["--auto"], resumeSessionId: "ses_1" }))
+      .toEqual([bin, "run", "--session", "ses_1", "--format", "json", "--auto"]);
+  });
+
+  it("auto + 探到 v2 ⇒ 末尾恰好一个 --standalone", () => {
+    expect(buildResolvedArgv({ bin, compat: "auto", probed: "v2", extraFlags: ["--auto"] }))
+      .toEqual([bin, "run", "--format", "json", "--auto", "--standalone"]);
+  });
+
+  it("显式值不看 probed：v2 加、v1 不加", () => {
+    expect(buildResolvedArgv({ bin, compat: "v2", probed: null, extraFlags: [] }))
+      .toEqual([bin, "run", "--format", "json", "--standalone"]);
+    expect(buildResolvedArgv({ bin, compat: "v1", probed: "v2", extraFlags: [] }))
+      .toEqual([bin, "run", "--format", "json"]);
+  });
+
+  it("auto + 探测失败（probed=null）⇒ 不加（runner 会在探测失败时直接落 failed，这里只保证不误加）", () => {
+    expect(buildResolvedArgv({ bin, compat: "auto", probed: null, extraFlags: ["--auto"] }))
+      .toEqual([bin, "run", "--format", "json", "--auto"]);
+  });
+
+  it("有 --server ⇒ 即使探到 v2 也不加", () => {
+    expect(buildResolvedArgv({ bin, compat: "auto", probed: "v2", extraFlags: ["--server", "http://x"] }))
+      .toEqual([bin, "run", "--format", "json", "--server", "http://x"]);
+  });
+});
+
+describe("decideStandalone：判定式只有这一份（spec §6.4）", () => {
+  it("auto 看探测结果；显式值直接采用、不看探测结果", () => {
+    expect(decideStandalone("v2", null)).toBe(true);
+    expect(decideStandalone("v1", "v2")).toBe(false);   // 显式 v1 ⇒ 永不追加（哪怕探到 v2）
+    expect(decideStandalone("auto", "v2")).toBe(true);
+    expect(decideStandalone("auto", "v1")).toBe(false);
+    expect(decideStandalone("auto", null)).toBe(false); // 探不出来不追加（探测失败已提前落终态）
+  });
+
+  it("生产路径（runner）与 buildResolvedArgv 共用它 —— 判定式在 src/ 里只出现一次", () => {
+    const srcDir = join(here, "..", "src");
+    const canonicalFile = join(srcDir, "executors", "opencode.ts");
+
+    // 旧实现只读 opencode.ts，且用字面量正则匹配 —— 换个变量名/缩进、或把判定式抄到
+    // runner.ts / doctor.ts 里都照样绿（评审 F1）。这里改成**全 src 扫描 + 剥注释 + 变量无关**。
+    const stripComments = (s: string) =>
+      s.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
+
+    const walk = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const p = join(dir, e.name);
+        return e.isDirectory() ? walk(p) : p.endsWith(".ts") ? [p] : [];
+      });
+
+    // 「把 compat / probed / verdict 比对到 "v1"/"v2" 字面量」= 又写了一份判定式。
+    const reDerive = /(compat|probed|verdict)\s*(?:===|!==)\s*["'](v1|v2)["']/g;
+    const offenders = walk(srcDir)
+      .filter((f) => f !== canonicalFile)
+      .flatMap((f) => {
+        const hits = stripComments(readFileSync(f, "utf8")).match(reDerive) ?? [];
+        return hits.map((h) => `${f.slice(srcDir.length + 1)}: ${h}`);
+      });
+    expect(offenders).toEqual([]);
+
+    // 规范判定式确实在 decideStandalone 里（且只在这里 —— 上面那条已保证别处没有）
+    const oc = stripComments(readFileSync(canonicalFile, "utf8"));
+    expect(oc).toContain("compat === \"v2\"");
+    expect(oc).toContain("probed === \"v2\"");
+
+    // runner 必须调它，而不是自己再判一次（否则测试钉住的是死代码）
+    const runner = stripComments(readFileSync(join(srcDir, "runner.ts"), "utf8"));
+    expect(runner).toContain("decideStandalone(");
+  });
+});

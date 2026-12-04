@@ -30,7 +30,7 @@ import {
 import { buildFeishuCard, sendFeishuCard } from "./notifier.js";
 import { extractModelRef, checkModelLiveness, type RunImpl } from "./model-check.js";
 import { collectSkillIssues } from "./skill.js";
-import { workerPathDirs, which, TOOLCHAIN_BINS } from "./agent-env.js";
+import { workerPathDirs, which, TOOLCHAIN_BINS, buildAgentEnv } from "./agent-env.js";
 import {
   OPENCODE_VERSION,
   opencodeRuntimeDir,
@@ -378,7 +378,18 @@ export function applyFixes(home: string): FixResult {
   return { applied, skipped, notes };
 }
 
-export async function doctor(opts: { home?: string; userHome?: string; send?: boolean; fetchImpl?: typeof fetch; delays?: number[]; probeImpl?: RunImpl; which?: (name: string) => string | null; resolveInPath?: (name: string, path: string) => string | null } = {}): Promise<DoctorReport> {
+/**
+ * `compatProbe`：opencode compat 探测的注入点（缺省 = 动态 import 探测模块真跑一次 `run --help`）。
+ * 结构类型刻意手写：**不能**在这里静态 import 探测模块的类型 —— 它持 `child_process`，
+ * 而 doctor 被 server.ts 静态依赖（AGENTS.md 硬约束 7：顶层 import 必须每个分支都用且便宜）。
+ */
+export interface CompatProbeResultLike {
+  verdict: "v1" | "v2" | null;
+  stderr: string;
+  reason?: string;
+}
+
+export async function doctor(opts: { home?: string; userHome?: string; send?: boolean; fetchImpl?: typeof fetch; delays?: number[]; probeImpl?: RunImpl; which?: (name: string) => string | null; resolveInPath?: (name: string, path: string) => string | null; compatProbe?: (input: { bin: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => Promise<CompatProbeResultLike> } = {}): Promise<DoctorReport> {
   /**
    * 体检（只读，不改任何东西）。
    *
@@ -744,6 +755,102 @@ export async function doctor(opts: { home?: string; userHome?: string; send?: bo
         title: `Model liveness for profile "${name}" could not be verified`,
         detail: `Could not list models via "${bin} models ${ref.provider}" (command failed, timed out, or returned nothing). model "${ref.model}" may or may not still exist; dispatch is not blocked.`,
       });
+    }
+  }
+
+  // ---- 6c-2. opencode compat 探测**能不能跑**（spec §6.3-7）----
+  //
+  // 为什么前置到体检：探测失败今天要等**第一个任务**失败才暴露；用户升级 opencode 之后
+  // 立刻跑一次 doctor 就能知道，而不是等一批任务全红。
+  //
+  // ⚠️ 这条只看「探测能不能跑」，**不据此推断版本**（spec §9.4）：探到 v1 / v2 的两次体检
+  //    findings 必须逐字相同 —— 报「你装的是 1.x」不是体检该下的结论（显式 compat 场景下
+  //    根本没有冲突可报，见 §5.4）。
+  // ⚠️ 只有**真的有 profile 用 opencode** 时才探：executor 配了但没人用 ⇒ 不会有任务失败，
+  //    报「任务会全部失败」就是谎报。
+  const ocExec = c.executors?.opencode as { bin?: unknown; compat?: unknown } | undefined;
+  const ocBin = ocExec?.bin;
+  const ocUsed = Object.values(c.profiles ?? {}).some(
+    (p) => (p as { executor?: unknown } | undefined)?.executor === "opencode",
+  );
+  if (ocUsed && typeof ocBin === "string" && ocBin !== "" && resolveBinPath(ocBin) !== null) {
+    // 动态 import：探测模块持 child_process，不能进 doctor 的静态依赖链（硬约束 7）。
+    const compat = await import("./opencode-compat.js");
+    const setting = compat.readCompatSetting({ env: process.env, configValue: ocExec?.compat });
+    if (!setting.ok) {
+      // ⚠️ 只报 **env** 来源的非法值：config 里的非法值已经由 collectConfigIssues 报过
+      //（6b 段消费同一条规则）⇒ 两边都报 = 同一个问题两条 error，用户以为有两个病灶。
+      // env 不在 config 里 ⇒ collectConfigIssues 看不见它，只能在这儿报。
+      if (setting.source === "env") {
+        findings.push({
+          severity: "error",
+          title: `opencode compat setting is invalid (AGENT_EX_OPENCODE_COMPAT)`,
+          detail: `${setting.message} — every task fails fast on this (the runner refuses to guess which mode you meant).`,
+          // env 优先于 config（spec §6.1）⇒ 改 config 对它**无效**，只能改 env 本身。
+          fix: `set AGENT_EX_OPENCODE_COMPAT=auto in $AGENT_EX_HOME/.env (it wins over the config value)`,
+        });
+      }
+    } else if (setting.compat !== "auto") {
+      findings.push({
+        severity: "info",
+        title: `opencode compat is pinned to ${setting.compat} (${setting.source}); probing is skipped`,
+        detail: `agent-ex will not run \`${ocBin} run --help\` for this executor, so it cannot notice a mismatch with the installed opencode — see docs/user-guide/configuration.md.`,
+      });
+    } else {
+      const timeoutMs = compat.probeTimeoutMs(process.env);
+      // 探测必须用**worker 的环境**（runner 就是这么探的）：PATH 由 buildAgentEnv 自建、不继承 shell ⇒
+      // 用 process.env 探可能与 runner 探到不同的东西（裸命令名 bin 解析到不同二进制）。
+      //
+      // profile 也要选**任务实际会用的那个**：runner 按 `task.profile` 构造 env，而任务缺省用
+      // `defaults.profile`。所以优先取默认档，只有它不是 opencode 时才退回第一个 opencode profile。
+      // （旧实现取「配置顺序里第一个 opencode profile」⇒ 可能既不是默认档、也不是任何任务用的档。）
+      //
+      // zen-free 占位符**不解析**：`run --help` 实测不读配置（见 runner.ts 探测段注释），
+      // 在这里多付一次最长 5s 的模型列表请求没有任何收益。
+      const isOcProfile = (n: string) =>
+        (c.profiles?.[n] as { executor?: unknown } | undefined)?.executor === "opencode";
+      const defaultProfile = c.defaults?.profile ?? "";
+      const ocProfileName = isOcProfile(defaultProfile)
+        ? defaultProfile
+        : Object.keys(c.profiles ?? {}).find(isOcProfile);
+      const ocProfile = ocProfileName
+        ? (c.profiles[ocProfileName] as { env?: Record<string, string>; path_dirs?: string[] })
+        : undefined;
+      let probeEnv: NodeJS.ProcessEnv | null = null;
+      try {
+        probeEnv = buildAgentEnv(ocBin, ocProfile?.env ?? {}, ocProfile?.path_dirs);
+      } catch (e) {
+        // 不能静默退回 process.env：占位符解析不了时，**任务也会**在同一处失败（runner 现在落 failed）。
+        // 体检该报这个真病灶，而不是用一个不同的环境探出一个「探测正常」的假绿。
+        findings.push({
+          severity: "error",
+          title: `Profile "${ocProfileName}" cannot build a worker environment`,
+          detail: `agent-ex could not resolve this profile's env placeholders (${(e as Error).message}), so every task using it fails before the agent starts. The compat probe was not run with a different environment, because that would hide the real problem.`,
+          fix: `agent-ex profile set ${ocProfileName} <KEY> <value>  # or put the missing variable in $AGENT_EX_HOME/.env`,
+        });
+      }
+      const probe = probeEnv === null ? null : await (opts.compatProbe ?? ((input: { bin: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => compat.probeCompat(input)))({
+        bin: ocBin,
+        env: probeEnv,
+        timeoutMs,
+      });
+      if (probe === null) {
+        // 已在上面报过（占位符问题）；这里不再叠一条「探测失败」，否则同一病灶两条 error。
+      } else if (probe.verdict === null) {
+        const tail = probe.stderr.trim() ? `: ${probe.stderr.trim().slice(0, 300)}` : "";
+        findings.push({
+          severity: "error",
+          title: `opencode bin "${ocBin}" does not answer \`run --help\``,
+          detail: `Tasks using profile "${ocProfileName}" will fail: agent-ex probes "${ocBin} run --help" to decide whether to pass --standalone, and that probe failed${tail}. Other opencode profiles may pass their own env/path_dirs and were not probed.`,
+          fix: `AGENT_EX_OPENCODE_COMPAT=v1 (or v2) in $AGENT_EX_HOME/.env, or agent-ex config set executors.opencode.compat v1`,
+        });
+      } else {
+        findings.push({
+          severity: "ok",
+          title: "opencode compat probe works",
+          detail: `"${ocBin} run --help" responded for profile "${ocProfileName}"; each task probes it once at start (this check does not infer a version).`,
+        });
+      }
     }
   }
 

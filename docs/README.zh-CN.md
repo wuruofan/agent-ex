@@ -177,7 +177,7 @@ agent-ex skill install
 | `agent-ex doctor --fix` | 自动修**确定性缺陷**（显式空串关键词、改名前的旧产品名、明文 webhook 落在 config.json）。**不动 `dry_run`**（那是你的偏好）；**不动自定义关键词**（机器人登记什么词是用户的界面）。 |
 | `agent-ex doctor --send` | 额外实发一张**正文不含产品名**的自检卡，验证真实投递。 |
 | `agent-ex config list` | 列出 profiles / executors / notify / defaults 现状。 |
-| `agent-ex config set <key> <value>` | 改单个字段。白名单：`notify.dry_run`、`notify.keyword`、`defaults.timeout_sec`，以及 `executors.<name>.bin`。 |
+| `agent-ex config set <key> <value>` | 改单个字段。白名单：`notify.dry_run`、`notify.keyword`、`defaults.timeout_sec`，以及 `executors.<name>.bin`、`executors.<name>.compat`。 |
 | `agent-ex profile list` | 列出所有 profile（标出默认的那个）。 |
 | `agent-ex profile use <profile>` | **切**默认 profile。 |
 | `agent-ex profile create <built-in> [--bin <path>] [--use]` | **物化**一个内置预设（当前：`opencode-zen-free`，零密钥的 opencode 免费模型）。不加 `--use` 只创建；加了顺带切成默认 profile。 |
@@ -248,6 +248,7 @@ server 是无状态的——状态全在 `tasks.db`。`restart` 不影响在跑�
 | 字段 | 说明 |
 | :--- | :--- |
 | `executors.<name>.bin` | agent CLI 的位置——**裸命令名或绝对路径皆可**。 |
+| `executors.opencode.compat` | `auto`（缺省）/ `v1` / `v2`——agent-ex 怎么适配 opencode 1.x 与 2.x，见下方「opencode 适配模式」。 |
 | `profiles.<name>.env` | 传给 agent 子进程的环境变量，`{env:VAR}` 占位符在任务运行时解析。**绝不要在这里写 `PATH` / `NODE_OPTIONS` / `LD_*` / `DYLD_*`**——那是 worker 的进程启动/加载面，等价于任意代码执行。 |
 | `profiles.<name>.path_dirs` | 追加给 worker `PATH` 的**绝对**目录列表。这是扩展 worker PATH 唯一受支持的方式。`"path_dirs": []` 表示「我明确不要额外目录」（doctor 不再建议）；字段不存在表示「从未配过」（doctor 会建议补全）。 |
 | `profiles.<name>.cost` | `"free"` 或 `"metered"`——派发到这个 profile 会不会花钱。**不声明按 `metered` 处理**，所以**切到**这个 profile（当它不是当前配置的那个时）需要 `allow_metered: true`。只有你确定它真不花钱时才声明 `"free"`——doctor 会为「无法独立验证」的情况报 warn。 |
@@ -264,6 +265,19 @@ server 是无状态的——状态全在 `tasks.db`。`restart` 不影响在跑�
 profile、或明确同意付费时才许传。这个开关是**按次**的：429 / 额度耗尽 / free 池全挂 / 超时 / 失败
 **都不是**同意付费，所以失败后不能加这个参数重试。每次派发的有效成本都会记在任务行上，
 由 `agent_ex_status` 回显、终态卡页脚标注（`计费档` / `免费档` / `未记录`）。
+
+**opencode 适配模式（1.x / 2.x）**：agent-ex **探能力、不猜版本号**——opencode 任务启动前跑一次
+`bin run --help`，help 里有 `--standalone` 才加（2.x），没有就不加（1.x）。探测跑不起来
+（bin 起不来 / 超时 / 非 0 退出 / 空输出）时**任务直接失败、不猜**，错误里带 bin 路径、失败类型与
+逃生口令。跳过探测用显式值：`agent-ex config set executors.opencode.compat v1`（或 `v2`），
+或往 `$AGENT_EX_HOME/.env` 写 `AGENT_EX_OPENCODE_COMPAT=v1`（env 优先于 config）。
+若你用自写的 wrapper 脚本包 opencode（只转发 `run`、不支持 `--help`），探测跑不出来 ⇒
+**每个任务都会失败**，必须显式钉住 `compat` —— 这是默认档唯一会让人从「能跑」变成「全挂」的场景。
+显式值不会被校验，后果要自己知道：`v1` 装在 2.x 上会挂共享 server（worker env 不生效、
+cancel / timeout 杀不掉任务——静默烧 token）；`v2` 装在 1.x 上会 `exit 1`。
+`extra_flags` 里配了 `--server` 的不受影响（两者在 2.x 互斥，不会追加 `--standalone`）。
+**重跑 `init` 会清掉 `compat`**，之后要重新 `config set`。`agent-ex doctor` 会前置检查
+「探测能不能跑」，但**不据此推断版本**。
 
 完整参考——全部字段、`{model:zen-free}`、`[1m]` 上下文窗口、`path_dirs`、写入口白名单：
 《[配置详解](user-guide/configuration.md)》。

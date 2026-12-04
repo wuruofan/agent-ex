@@ -6,7 +6,8 @@
     },
     "opencode": {
       "bin": "opencode",
-      "extra_flags": ["--auto"]
+      "extra_flags": ["--auto"],
+      "compat": "auto"
     }
   },
   "profiles": {

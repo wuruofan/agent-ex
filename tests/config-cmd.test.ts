@@ -1,7 +1,8 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   listConfig,
   setConfigValue,
@@ -407,5 +408,62 @@ describe("profile set —— 改 profile 的字段（键必须受约束）", () 
       JSON.stringify({ model: ZEN_FREE_PLACEHOLDER, small_model: ZEN_FREE_PLACEHOLDER }),
     );
     expect(readConfig(home).profiles["opencode-zen-free"].env.OPENCODE_CONFIG_CONTENT).toContain(ZEN_FREE_PLACEHOLDER);
+  });
+});
+
+describe("config set executors.<name>.compat —— 探测失灵时的逃生舱入口", () => {
+  it("写入合法值并落盘，listConfig 回显", () => {
+    seed();
+    setConfigValue(home, "executors.claude.compat", "v2");
+    expect(readConfig(home).executors.claude.compat).toBe("v2");
+    expect(listConfig(home).executors.find((e) => e.name === "claude")?.compat).toBe("v2");
+  });
+
+  it("缺省回显 auto（没配就是探测）", () => {
+    seed();
+    expect(listConfig(home).executors.find((e) => e.name === "claude")?.compat).toBe("auto");
+  });
+
+  it("非法值拒绝且不写盘，错误文案列出合法值", () => {
+    seed();
+    for (const bad of ["V2", "1", "true", ""]) {
+      expect(() => setConfigValue(home, "executors.claude.compat", bad), bad).toThrow(/auto/);
+    }
+    expect(readConfig(home).executors.claude.compat).toBeUndefined();
+  });
+
+  it("executor 不存在时拒绝（不静默创建）", () => {
+    seed();
+    expect(() => setConfigValue(home, "executors.ghost.compat", "v1")).toThrow(/Unknown executor/);
+    expect(readConfig(home).executors.ghost).toBeUndefined();
+  });
+
+  it("手改的坏值在 listConfig 里按 auto 展示（坏值不进 UI，doctor 会报）", () => {
+    seed({ executors: { claude: { bin: "/bin/ls", compat: "v3" } } });
+    expect(listConfig(home).executors[0].compat).toBe("auto");
+  });
+
+  it("未知 key 的文案同时列出两个模式键入口", () => {
+    seed();
+    expect(() => setConfigValue(home, "nope.key", "x")).toThrow(/executors\.<name>\.compat/);
+  });
+});
+
+describe("白名单文案：漏一处就少教用户一个入口（spec §6.3-5）", () => {
+  const srcDir = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
+  const src = (f: string): string => readFileSync(join(srcDir, f), "utf8");
+
+  for (const [file, label] of [
+    ["cli.ts", "config list 的 Writable keys 行"],
+    ["config-cmd.ts", "Unknown key 的清单"],
+  ] as const) {
+    it(`${file} 逐字列出 executors.<name>.compat（${label}）`, () => {
+      expect(src(file)).toContain("executors.<name>.compat");
+    });
+  }
+
+  it("cli.ts 的 config set 用法行也列出（两处都要，否则 help 少一个入口）", () => {
+    const hits = src("cli.ts").split("\n").filter((l) => l.includes("executors.<name>.compat"));
+    expect(hits.length).toBeGreaterThanOrEqual(2);
   });
 });

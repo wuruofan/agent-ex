@@ -291,3 +291,46 @@ describe("validateConfig —— 抛第一条 error（不是 issues[0]）", () =>
     expect(() => validateConfig(legacy as unknown as Config)).not.toThrow();
   });
 });
+
+describe("executor.compat —— 形状校验（非法值不能被静默接受）", () => {
+  /**
+   * spec §6.3-2：collectConfigIssues **不校验未知字段**，
+   * 不加这条 `compat: "v3"` 会被静默接受、而 runner 读到它会 fail fast（任务全 failed）——
+   * 错误被推迟到第一个任务，体检却报"一切正常"。
+   */
+  function withCompat(compat: unknown, name = "opencode"): Record<string, unknown> {
+    // 保留 claude（baseCfg 的 profile 指向它），只给目标 executor 加 compat ——
+    // 否则第一条 error 会变成 profile.executor，测不到 compat 这条规则。
+    return baseCfg({
+      executors: { claude: { bin: "/bin/ls" }, [name]: { bin: "/bin/ls", compat } },
+    });
+  }
+
+  it("合法值不产出 issue", () => {
+    for (const v of ["auto", "v1", "v2"]) {
+      expect(collectConfigIssues(withCompat(v)).filter((i) => i.code === "executor.compat"), v).toEqual([]);
+    }
+  });
+
+  it("未配置时不产出 issue（老配置零影响）", () => {
+    expect(collectConfigIssues(baseCfg()).filter((i) => i.code === "executor.compat")).toEqual([]);
+  });
+
+  it("非法值 ⇒ error issue，带 subject 与定点修复命令", () => {
+    for (const bad of ["v3", "V2", 1, true]) {
+      const hits = collectConfigIssues(withCompat(bad)).filter((i) => i.code === "executor.compat");
+      expect(hits, String(bad)).toHaveLength(1);
+      expect(hits[0].severity ?? "error").toBe("error");
+      expect(hits[0].subject).toBe("opencode");
+      // 文案必须列出合法值：只说"非法"用户不知道能填什么
+      expect(hits[0].message).toContain("auto");
+      expect(hits[0].message).toContain("v1");
+      expect(hits[0].message).toContain("v2");
+      expect(hits[0].fix).toContain("config set executors.opencode.compat");
+    }
+  });
+
+  it("validateConfig 因此拒绝非法 compat（writeConfig 不会落坏文件）", () => {
+    expect(() => validateConfig(withCompat("v3") as unknown as Config)).toThrow(/compat/);
+  });
+});

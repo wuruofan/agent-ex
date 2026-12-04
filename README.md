@@ -188,7 +188,7 @@ Inspect with `agent-ex skill status` (read-only), uninstall with `agent-ex skill
 | `agent-ex doctor --fix` | Auto-fixes *deterministic* defects (empty keyword, stale brand name, a plaintext webhook left in `config.json`). Never touches `dry_run` (that is your preference) nor a custom keyword (that is your bot's UI). |
 | `agent-ex doctor --send` | Additionally sends a self-test card whose body deliberately contains no product name. |
 | `agent-ex config list` | Shows profiles / executors / notify / defaults. |
-| `agent-ex config set <key> <value>` | Changes one field. Whitelist: `notify.dry_run`, `notify.keyword`, `defaults.timeout_sec`, and `executors.<name>.bin`. |
+| `agent-ex config set <key> <value>` | Changes one field. Whitelist: `notify.dry_run`, `notify.keyword`, `defaults.timeout_sec`, `executors.<name>.bin`, and `executors.<name>.compat`. |
 | `agent-ex profile list` | Lists all profiles (marks the default one). |
 | `agent-ex profile use <profile>` | Switches the default profile. |
 | `agent-ex profile create <built-in> [--bin <path>] [--use]` | Materialises a built-in preset (`opencode-zen-free` — a zero-key opencode free-model profile). Without `--use` it only creates; with `--use` it also becomes the default profile. |
@@ -262,6 +262,7 @@ The server is stateless — everything lives in `tasks.db`. `restart` does not a
 | Field | What it does |
 | :--- | :--- |
 | `executors.<name>.bin` | Where the agent CLI lives — **a bare command name or an absolute path both work**. |
+| `executors.opencode.compat` | `auto` (default) / `v1` / `v2` — how agent-ex adapts to opencode 1.x vs 2.x. See "opencode compat" below. |
 | `profiles.<name>.env` | Environment for the agent process. `{env:VAR}` placeholders are resolved at task runtime. **Never put `PATH` / `NODE_OPTIONS` / `LD_*` / `DYLD_*` here** — that is the worker's process-loading surface, i.e. arbitrary code execution. |
 | `profiles.<name>.path_dirs` | Extra **absolute** directories appended to the worker's `PATH`. This is the only supported way to extend the worker's PATH. `"path_dirs": []` means "no extras, deliberately" (doctor stops suggesting dirs); an absent field means "never configured" (doctor suggests them). |
 | `profiles.<name>.cost` | `"free"` or `"metered"` — whether dispatching to this profile may cost money. **Undeclared means `metered`**, so switching *to* this profile (when it is not the one currently configured) needs `allow_metered: true`. Declare `"free"` only when you are sure it costs nothing — doctor warns when it cannot verify that for you. |
@@ -281,6 +282,22 @@ flag is **per dispatch**: a quota error, an exhausted free pool, a timeout or a 
 *not* an agreement to pay, so a failed run must not be retried with the flag added. The effective
 cost of every dispatch is recorded on the task row and shown by `agent_ex_status` and in the
 terminal card footer (`计费档` / `免费档` / `未记录`).
+
+**opencode compat (1.x vs 2.x).** agent-ex probes *capability*, not a version number: before an
+opencode task starts it runs `bin run --help` once and passes `--standalone` only when that help
+lists it (opencode 2.x); 1.x gets no flag. If the probe cannot run at all (bin does not start,
+times out, exits non-zero, prints nothing) the task **fails instead of guessing** — the error
+carries the bin path, the failure kind and an escape hatch. Pin it to skip probing:
+`agent-ex config set executors.opencode.compat v1` (or `v2`), or `AGENT_EX_OPENCODE_COMPAT=v1`
+in `$AGENT_EX_HOME/.env` (env wins over config). If you wrap opencode in a script of your own that
+only forwards `run` and does not support `--help`, the probe cannot run and **every task fails** until
+you pin `compat` explicitly — that is the one case where the default costs you a working setup. A pinned value is never checked against the
+installed opencode, so know the consequences: `v1` on a 2.x install attaches to the shared
+server (worker env not applied, cancel/timeout cannot kill the task — silent token burn), while
+`v2` on a 1.x install exits 1. `extra_flags` containing `--server` is left alone (`--standalone`
+is never appended, the two are mutually exclusive in 2.x). **Re-running `init` wipes `compat`** —
+set it again afterwards. `agent-ex doctor` checks up front that the probe can run; it never
+infers a version from it.
 
 Full reference — every field, `{model:zen-free}`, the `[1m]` context-window trick, `path_dirs`,
 the write whitelist:

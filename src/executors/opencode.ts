@@ -150,3 +150,65 @@ export function parseErrorLogLine(line: string, sessionId: string): string | nul
   // 也不能退回「什么都不说、等到超时」。这是本模块唯一的兜底，别删。
   return raw || "stream error (opencode log carried no error message)";
 }
+
+// ── compat 的 argv 落点（spec §6.4）────────────────────────────────────────────
+// 纯函数、零 child_process：决策只经由 extra_flags 这一个既有通道进 argv，
+// `Executor.buildCommand` 的签名不变。**不要**从这里 import 探测模块（它持子进程，
+// 结构守卫钉住，见 tests/opencode-compat.test.ts）。
+
+/** compat 的取值；这里**故意不 import** 探测模块的类型，避免把 child_process 拖进 executor 依赖链。 */
+type CompatMode = "auto" | "v1" | "v2";
+
+export interface ResolvedExtraFlags {
+  flags: string[];
+  /** 决策要加 --standalone，但 extra_flags 里已有 --server（2.x 实测两者互斥）⇒ 没加 */
+  suppressedByServer: boolean;
+}
+
+const isStandaloneFlag = (f: string): boolean => f === "--standalone" || f.startsWith("--standalone=");
+const isServerFlag = (f: string): boolean => f === "--server" || f.startsWith("--server=");
+
+/**
+ * 有效 extra flags：先**剔除**用户手写的 `--standalone` / `--standalone=*`（1.x 不认任何形式，
+ * 留着必然 exit 1），再按决策最多追加一次。
+ *
+ * `--server` 例外：2.x 实测 `--server` 与 `--standalone` **互斥**（`cannot be combined`），
+ * 所以 extra_flags 里已经指定 server 时不追加 —— 否则 compat 一落地，配了 `--server` 的用户
+ * 会每个任务硬失败（这是引入 compat 造成的回归，必须在第一版挡住）。
+ */
+export function resolveExtraFlags(extraFlags: string[], standalone: boolean): ResolvedExtraFlags {
+  const flags = extraFlags.filter((f) => !isStandaloneFlag(f));
+  if (!standalone) return { flags, suppressedByServer: false };
+  if (extraFlags.some(isServerFlag)) return { flags, suppressedByServer: true };
+  return { flags: [...flags, "--standalone"], suppressedByServer: false };
+}
+
+/**
+ * **判定式只有这一份**（spec §6.4）：compat → 要不要追加 `--standalone`。
+ *
+ * 为什么提成独立函数（而不是只写在 `buildResolvedArgv` 里）：
+ * 生产路径（`runner.ts`）与测试用的 `buildResolvedArgv` 都必须用**同一个**表达式。
+ * 之前规范表达式住在 `buildResolvedArgv` 内部、而生产路径另写了一份 `verdict === "v2"`
+ * ⇒ 规范那份成了生产死代码，测试钉住的是死代码（改它测试会红但运行时不变；改运行时测试不会红）。
+ * 这条函数是唯一的真相源，`tests/executors-opencode.test.ts` 用结构守卫钉住「只出现一次」。
+ */
+export function decideStandalone(compat: CompatMode, probed: "v1" | "v2" | null): boolean {
+  return compat === "v2" ? true : compat === "v1" ? false : probed === "v2";
+}
+
+/**
+ * opencode 的最终 argv（= `buildCommand(bin, resolveExtraFlags(...), sessionId)`）。
+ *
+ * 判定式见 `decideStandalone`（只有这一份）：显式值不看探测结果（§5.2 的逃生舱语义）；
+ * `auto` 才用探测。
+ */
+export function buildResolvedArgv(input: {
+  bin: string;
+  compat: CompatMode;
+  probed: "v1" | "v2" | null;
+  extraFlags: string[];
+  resumeSessionId?: string;
+}): string[] {
+  const standalone = decideStandalone(input.compat, input.probed);
+  return opencodeExecutor.buildCommand(input.bin, resolveExtraFlags(input.extraFlags, standalone).flags, input.resumeSessionId);
+}

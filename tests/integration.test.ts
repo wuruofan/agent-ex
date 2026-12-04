@@ -1026,3 +1026,307 @@ suite("integration: transient API error retry (P0)", () => {
     delete process.env.AGENT_EX_RETRY_BACKOFF_MS;
   }, 15_000);
 });
+
+// ── opencode compat（spec docs/specs/2026-12-03-opencode-version-detection.md §5 / §6.4）──
+// 探能力不探版本：runner 起 `bin run --help`，合并 stdout+stderr 找 `--standalone`。
+// 这里的 fake-opencode 同时扮演两个角色：探测时回 help、真正跑任务时吐 opencode 事件。
+const FAKE_OPENCODE_BODY = `#!/usr/bin/env node
+const fs = require("node:fs");
+const argv = process.argv.slice(2);
+// 每次被调用都留痕：探测（run --help）与真正跑任务从这份记录里能分辨开
+try { fs.appendFileSync(process.env.FAKE_PROBE_LOG, JSON.stringify({ argv, cwd: process.cwd() }) + "\\n"); } catch {}
+
+// 1.x 拒绝 --standalone 的形态：打帮助 + exit 1（首行是 "opencode run [message..]"）。
+// ⚠️ 帮助全文 > 2048B ⇒ runner 的 stderrTail 只留末 2048B，首行会被截掉 ⇒
+//    任务 error 里**不能**指望 CLI 原文，必须由 runner 自带旗标上下文（spec §5.5.1）。
+if (process.env.FAKE_REJECT_STANDALONE === "1" && argv.includes("--standalone")) {
+  process.stderr.write("opencode run [message..]\\n\\nUsage: opencode run [message..] [flags]\\n\\nFlags:\\n" + "--fork\\n".repeat(500));
+  process.exit(1);
+}
+
+if (argv[0] === "run" && argv[1] === "--help") {
+  const mode = process.env.FAKE_HELP_MODE ?? "v1";
+  if (mode === "v2") { process.stdout.write("  --standalone   Run with a private server\\n"); process.exit(0); }
+  // 只有 cwd 里存在标记文件时才报 2.x：用来证明探测跑在 task.project_path 下，
+  // 而不是 runner 自己的 cwd（否则探到的与将被 spawn 的不是同一个环境）。
+  if (mode === "v2-if-marker") {
+    const marker = fs.existsSync("help-v2.marker");
+    if (marker) process.stdout.write("  --standalone   Run with a private server\\n");
+    else process.stderr.write("  --auto   run without asking\\n");
+    process.exit(0);
+  }
+  if (mode === "v1") { process.stderr.write("  --auto   run without asking\\n"); process.exit(0); }
+  if (mode === "fail") { process.stderr.write("boom: unknown subcommand\\n"); process.exit(1); }
+  if (mode === "hang") { setInterval(() => {}, 1000); } else { process.exit(0); }
+} else {
+  // 真正跑任务：opencode 事件格式（step_start + text），prompt 走 stdin。
+  // ⚠️ 必须与 help 分支互斥：探测的 stdin 是 /dev/null，'end' 会立刻触发 ⇒ hang 模式会被自己杀掉。
+  process.stdin.resume();
+  process.stdin.on("data", () => {});
+  process.stdin.on("end", () => process.exit(0));
+  const sid = "ses_fake_" + process.pid;
+  process.stdout.write(JSON.stringify({ type: "step_start", timestamp: Date.now(), sessionID: sid, part: { type: "step-start" } }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "text", timestamp: Date.now(), sessionID: sid, part: { type: "text", text: "all done" } }) + "\\n");
+}
+`;
+
+function setupOpencodeHome(opts: {
+  helpMode?: string;
+  extraFlags?: string[];
+  compat?: string;
+  bin?: string;
+  timeoutSec?: number;
+  profileEnv?: Record<string, string>;
+} = {}): { probeLog: string; bin: string } {
+  const bin = opts.bin ?? join(home, "fake-opencode.cjs");
+  writeFileSync(bin, FAKE_OPENCODE_BODY);
+  chmodSync(bin, 0o755);
+  const probeLog = join(home, "probe-log.jsonl");
+  const executor: Record<string, unknown> = { bin, extra_flags: opts.extraFlags ?? [] };
+  if (opts.compat !== undefined) executor.compat = opts.compat;
+  writeFileSync(join(home, "config.json"), JSON.stringify({
+    executors: { opencode: executor },
+    profiles: {
+      oc: {
+        executor: "opencode",
+        env: {
+          PATH: process.env.PATH ?? "",
+          FAKE_HELP_MODE: opts.helpMode ?? "v1",
+          FAKE_PROBE_LOG: probeLog,
+          ...(opts.profileEnv ?? {}),
+        },
+        cost: "free",
+      },
+    },
+    notify: { feishu_webhook_url: "https://example.invalid/hook", dry_run: true },
+    defaults: { profile: "oc", timeout_sec: opts.timeoutSec ?? 30 },
+  }));
+  return { probeLog, bin };
+}
+
+function probeLines(path: string): Array<{ argv: string[]; cwd: string }> {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { argv: string[]; cwd: string });
+}
+
+function logEvents(logPath: string): Array<Record<string, unknown>> {
+  return readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => {
+    try { return JSON.parse(l) as Record<string, unknown>; } catch { return {}; }
+  });
+}
+
+async function runOpencodeTask(): Promise<{ id: string; status: string; error?: string; logPath: string; events: Array<Record<string, unknown>> }> {
+  const r = await submit({ prompt: "hello", project_path: home });
+  const id = (r as { task_id: string }).task_id;
+  const status = await waitForTerminal(id);
+  const t = openStore(join(home, "tasks.db")).getTask(id) as { error?: string; log_path: string };
+  return { id, status, error: t.error, logPath: t.log_path, events: logEvents(t.log_path) };
+}
+
+suite("integration: opencode compat 探测（探能力，不探版本号）", () => {
+  it("auto + 1.x help（stderr）→ 不加 --standalone，探测恰好一次", async () => {
+    const { probeLog } = setupOpencodeHome({ helpMode: "v1" });
+    const { status, events } = await runOpencodeTask();
+    expect(status).toBe("completed");
+    const probes = events.filter((e) => e.event === "compat_probe");
+    expect(probes).toHaveLength(1);
+    expect(probes[0]).toMatchObject({ source: "auto", result: "v1" });
+    const spawn = events.find((e) => e.event === "spawn") as { argv: string[] };
+    expect(spawn.argv).not.toContain("--standalone");
+    // 探的就是 `run --help`，且只探一次（缓存 + 不重复探测）
+    expect(probeLines(probeLog).filter((l) => l.argv[1] === "--help")).toHaveLength(1);
+  }, 20_000);
+
+  it("auto + 2.x help（stdout）→ 恰好追加一个 --standalone", async () => {
+    const { probeLog } = setupOpencodeHome({ helpMode: "v2" });
+    const { status, events } = await runOpencodeTask();
+    expect(status).toBe("completed");
+    expect(events.filter((e) => e.event === "compat_probe")).toHaveLength(1);
+    const spawn = events.find((e) => e.event === "spawn") as { argv: string[] };
+    expect(spawn.argv.filter((a) => a === "--standalone")).toHaveLength(1);
+    expect(spawn.argv[spawn.argv.length - 1]).toBe("--standalone");
+    expect(probeLines(probeLog).filter((l) => l.argv[1] === "--help")).toHaveLength(1);
+  }, 20_000);
+
+  it("auto + 探测非 0 退出 → 任务 failed（带 bin 路径 + 逃生口令），不 spawn、不重试", async () => {
+    const { probeLog, bin } = setupOpencodeHome({ helpMode: "fail" });
+    const { status, error, events } = await runOpencodeTask();
+    expect(status).toBe("failed");
+    expect(error).toContain(bin);
+    expect(error).toContain("AGENT_EX_OPENCODE_COMPAT");
+    expect(error).toContain("config set executors.opencode.compat");
+    // 探测失败**不重试**、agent 一次都没起
+    expect(events.find((e) => e.event === "spawn")).toBeUndefined();
+    expect(probeLines(probeLog).filter((l) => l.argv[1] === "--help")).toHaveLength(1);
+    expect(events.filter((e) => e.event === "compat_probe")).toHaveLength(1);
+  }, 20_000);
+
+  it("auto + 探测超时 → failed，文案点名超时与可调阈值", async () => {
+    process.env.AGENT_EX_OPENCODE_PROBE_TIMEOUT_MS = "800";
+    try {
+      const { probeLog } = setupOpencodeHome({ helpMode: "hang" });
+      const { status, error, events } = await runOpencodeTask();
+      expect(status).toBe("failed");
+      expect(error).toMatch(/timed out/i);
+      expect(error).toContain("AGENT_EX_OPENCODE_PROBE_TIMEOUT_MS");
+      expect(events.find((e) => e.event === "spawn")).toBeUndefined();
+      expect(probeLines(probeLog).filter((l) => l.argv[1] === "--help")).toHaveLength(1);
+    } finally {
+      delete process.env.AGENT_EX_OPENCODE_PROBE_TIMEOUT_MS;
+    }
+  }, 20_000);
+
+  it("auto + help 两路都空 → failed（不知道就不猜）", async () => {
+    const { bin } = setupOpencodeHome({ helpMode: "empty" });
+    const { status, error } = await runOpencodeTask();
+    expect(status).toBe("failed");
+    expect(error).toContain(bin);
+    expect(error).toContain("AGENT_EX_OPENCODE_COMPAT");
+  }, 20_000);
+
+  it("非法 env 值 → fail fast（任务 failed、列出合法值、一次探测都不跑）", async () => {
+    process.env.AGENT_EX_OPENCODE_COMPAT = "V2";
+    try {
+      const { probeLog } = setupOpencodeHome({ helpMode: "v2" });
+      const { status, error, events } = await runOpencodeTask();
+      expect(status).toBe("failed");
+      for (const v of ["auto", "v1", "v2"]) expect(error).toContain(v);
+      expect(probeLines(probeLog)).toEqual([]);
+      expect(events.find((e) => e.event === "spawn")).toBeUndefined();
+    } finally {
+      delete process.env.AGENT_EX_OPENCODE_COMPAT;
+    }
+  }, 20_000);
+
+  it("config 显式 compat=v2 → 不探测、直接加 --standalone", async () => {
+    const { probeLog } = setupOpencodeHome({ helpMode: "v1", compat: "v2" });
+    const { status, events } = await runOpencodeTask();
+    expect(status).toBe("completed");
+    const spawn = events.find((e) => e.event === "spawn") as { argv: string[] };
+    expect(spawn.argv.filter((a) => a === "--standalone")).toHaveLength(1);
+    // 显式值是逃生舱：探测一次都不能跑（否则探测失败会把它拦下来）
+    expect(probeLines(probeLog).filter((l) => l.argv[1] === "--help")).toEqual([]);
+    const probes = events.filter((e) => e.event === "compat_probe");
+    expect(probes).toHaveLength(1);
+    expect(probes[0]).toMatchObject({ source: "config", result: "v2" });
+  }, 20_000);
+
+  it("env 优先于 config：env=v1 + config=v2 → 不加 --standalone", async () => {
+    process.env.AGENT_EX_OPENCODE_COMPAT = "v1";
+    try {
+      const { probeLog } = setupOpencodeHome({ helpMode: "v2", compat: "v2" });
+      const { status, events } = await runOpencodeTask();
+      expect(status).toBe("completed");
+      const spawn = events.find((e) => e.event === "spawn") as { argv: string[] };
+      expect(spawn.argv).not.toContain("--standalone");
+      expect(probeLines(probeLog).filter((l) => l.argv[1] === "--help")).toEqual([]);
+      expect(events.filter((e) => e.event === "compat_probe")[0]).toMatchObject({ source: "env", result: "v1" });
+    } finally {
+      delete process.env.AGENT_EX_OPENCODE_COMPAT;
+    }
+  }, 20_000);
+
+  it("extra_flags 里有 --server → 不追加 --standalone（2.x 两者互斥），并留一条事件", async () => {
+    const { events, status } = await (async () => {
+      setupOpencodeHome({ helpMode: "v2", extraFlags: ["--auto", "--server", "http://127.0.0.1:1"] });
+      return runOpencodeTask();
+    })();
+    expect(status).toBe("completed");
+    const spawn = events.find((e) => e.event === "spawn") as { argv: string[] };
+    expect(spawn.argv).toContain("--server");
+    expect(spawn.argv).not.toContain("--standalone");
+    expect(events.some((e) => e.event === "compat_server_override")).toBe(true);
+  }, 20_000);
+
+  it("用户手写的 --standalone 在 compat=v1 下被剔除（否则 1.x 必然 exit 1）", async () => {
+    setupOpencodeHome({ helpMode: "v1", compat: "v1", extraFlags: ["--auto", "--standalone"] });
+    const { status, events } = await runOpencodeTask();
+    expect(status).toBe("completed");
+    const spawn = events.find((e) => e.event === "spawn") as { argv: string[] };
+    expect(spawn.argv).not.toContain("--standalone");
+    expect(spawn.argv).toContain("--auto");
+  }, 20_000);
+
+  it("只在 opencode executor 下探测：claude 任务一次探测都不跑", async () => {
+    const probeLog = join(home, "probe-log.jsonl");
+    writeFileSync(join(home, "config.json"), JSON.stringify({
+      executors: { claude: { bin: fakeAgent, extra_flags: [] } },
+      profiles: {
+        c: { executor: "claude", env: { PATH: process.env.PATH ?? "", FAKE_PROBE_LOG: probeLog }, cost: "free" },
+      },
+      notify: { feishu_webhook_url: "https://example.invalid/hook", dry_run: true },
+      defaults: { profile: "c", timeout_sec: 30 },
+    }));
+    const { status, events } = await runOpencodeTask();
+    expect(status).toBe("completed");
+    expect(probeLines(probeLog)).toEqual([]);
+    expect(events.find((e) => e.event === "compat_probe")).toBeUndefined();
+  }, 20_000);
+
+  it("compat_probe 事件带 bin 与 result（spec §9.3 的形状，事后归因要靠它）", async () => {
+    const { bin } = setupOpencodeHome({ helpMode: "v1" });
+    const { events } = await runOpencodeTask();
+    const probes = events.filter((e) => e.event === "compat_probe");
+    expect(probes).toHaveLength(1);
+    expect(probes[0]).toMatchObject({ bin, result: "v1", source: "auto" });
+  });
+
+  it("compat=v2 撞 1.x（bin 拒绝 --standalone）→ failed，error 自带旗标上下文，完整 CLI 原文在任务日志里", async () => {
+    setupOpencodeHome({ helpMode: "v1", compat: "v2", profileEnv: { FAKE_REJECT_STANDALONE: "1" } });
+    const { status, error, logPath } = await runOpencodeTask();
+    expect(status).toBe("failed");
+    // ⚠️ 断言的是 **runner 自带的**旗标上下文，不是 CLI 原文：
+    // 1.x 的帮助 > 2048B，stderrTail 只留末 2048B ⇒ 首行 "opencode run [message..]" 必被截掉。
+    expect(error).toContain("--standalone");
+    expect(error).toContain("AGENT_EX_OPENCODE_COMPAT");
+    // 完整 CLI 原文在任务日志里（stderr 全量逐块写入，不截断）
+    expect(readFileSync(logPath, "utf8")).toContain("opencode run [message..]");
+  });
+
+  it("探测与 spawn 同构：探测的 cwd 是 task.project_path（不是 runner 自己的 cwd）", async () => {
+    // 判据：bin 只在 cwd 里有 help-v2.marker 时才报 2.x。project_path = home（测试进程 cwd 是仓库根，
+    // 那里没有标记文件）⇒ 探到 v2 就证明探测确实跑在 project_path 下。
+    writeFileSync(join(home, "help-v2.marker"), "1");
+    const { probeLog } = setupOpencodeHome({ helpMode: "v2-if-marker" });
+    const { status, events } = await runOpencodeTask();
+    expect(status).toBe("completed");
+    const spawn = events.find((e) => e.event === "spawn") as { argv: string[] };
+    expect(spawn.argv[spawn.argv.length - 1]).toBe("--standalone");
+    // macOS 的 /tmp 是 /private/tmp 的软链 ⇒ 比 realpath，否则这条断言会假红
+    const projReal = realpathSync(home);
+    const probes = probeLines(probeLog).filter((l) => l.argv[1] === "--help");
+    expect(probes).toHaveLength(1);
+    expect(probes[0].cwd).toBe(projReal);
+    // 真正跑任务的那次调用也在同一个 cwd（两次同构）
+    expect(probeLines(probeLog).every((l) => l.cwd === projReal)).toBe(true);
+  }, 20_000);
+
+  it("profile 的 {env:VAR} 缺失 → 任务落 failed（不是卡在 running），且不 spawn 探测", async () => {
+    // 评审 F5：`buildAgentEnv` 抛错原先会冒泡到 `main().catch` 的 process.exit(1)，
+    // 那条路径不 finalize ⇒ 任务永远停在 running（2026-11-15 那类「没人知道它没了」）。
+    // 判据：状态必须是 failed，error 点名缺失的变量，且探测**一次都没跑**（配置错就先别探）。
+    const { probeLog } = setupOpencodeHome({
+      helpMode: "v2",
+      profileEnv: { UNRESOLVABLE: "{env:AFEX_MISSING_PROFILE_VAR}" },
+    });
+    const { status, error, events } = await runOpencodeTask();
+    expect(status).toBe("failed");
+    expect(error).toContain("AFEX_MISSING_PROFILE_VAR");
+    expect(probeLines(probeLog)).toHaveLength(0);
+    expect(events.some((e) => e.event === "spawn")).toBe(false);
+  });
+
+  it("显式 compat 下 {env:VAR} 缺失 → 同样落 failed（覆盖 spawn 前那次 env 构造）", async () => {
+    // 上一条走的是「探测前」那处 buildAgentEnv；显式 compat 跳过探测 ⇒ 只剩 attempt 循环里那处。
+    // 两处都必须 finalize，否则这条会以 running 结束（跑到底才发现）。
+    const { probeLog } = setupOpencodeHome({
+      compat: "v1",
+      profileEnv: { UNRESOLVABLE: "{env:AFEX_MISSING_PROFILE_VAR2}" },
+    });
+    const { status, error, events } = await runOpencodeTask();
+    expect(status).toBe("failed");
+    expect(error).toContain("AFEX_MISSING_PROFILE_VAR2");
+    expect(probeLines(probeLog)).toHaveLength(0);
+    expect(events.some((e) => e.event === "spawn")).toBe(false);
+  });
+});
