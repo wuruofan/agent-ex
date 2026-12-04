@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getExecutor } from "../src/executors/types.js";
+import { opencodeLogPath, parseErrorLogLine, resolveExtraFlags, buildResolvedArgv } from "../src/executors/opencode.js";
 
 const here = join(fileURLToPath(import.meta.url), "..");
 // fixture = opencode v1.18.33 `opencode run --format json --auto` 的真实 stdout 裁剪（2026-10-08）。
@@ -143,3 +144,95 @@ describe("opencode executor — v1.19.6 校准样本", () => {
     }
   });
 });
+
+// ── 外部日志错误（2026-12-02 事故：免费档额度耗尽只在厂商日志里，stdout 一个字没有） ──
+// 这些用例钉住两件事：① 解析不靠措辞，靠「level=ERROR + stream error + session.id」；
+// ② watcher 从文件末尾开始，**不重放**启动前已有的错误行（否则续跑任务会被上一轮的错误杀掉）。
+describe("opencode 外部日志错误", () => {
+  const logLine = (session: string, body: string) =>
+    `timestamp=2026-12-02T03:41:49.427Z level=ERROR run=1deeb6a7 message="stream error" providerID=opencode ` +
+    `modelID=mimo-v2.6-flash-free session.id=${session} small=false agent=build mode=primary ${body}`;
+
+  it("扁平编码：error.error=\"...\"（2026-11 免费档的真实形态）", () => {
+    expect(parseErrorLogLine(
+      logLine("ses_abc", 'error.error="AI_APICallError: Free usage limit reached. Free models work in OpenCode"'),
+      "ses_abc",
+    )).toBe("AI_APICallError: Free usage limit reached. Free models work in OpenCode");
+  });
+
+  it("结构化编码：error.error.message= + error.error.type=（2026-08 起并存的另一种写法）", () => {
+    expect(parseErrorLogLine(
+      logLine("ses_abc", 'error.error.message="Streaming response failed: [502] Network connection lost." error.error.type=server_error'),
+      "ses_abc",
+    )).toBe("Streaming response failed: [502] Network connection lost.");
+  });
+
+  it("只认本 session：并发任务交错写同一个日志，错误不能串味", () => {
+    expect(parseErrorLogLine(logLine("ses_other", 'error.error="Free usage limit reached."'), "ses_abc")).toBeNull();
+  });
+
+  it("session 前缀相似不算命中（ses_abc vs ses_abcd）", () => {
+    expect(parseErrorLogLine(logLine("ses_abcd", 'error.error="boom"'), "ses_abc")).toBeNull();
+  });
+
+  it("非 ERROR 行 / 非 stream error 行不认（日志里还有 loop/stream/tracking 等大量 INFO）", () => {
+    const info = 'timestamp=2026-12-02T03:41:35.077Z level=INFO run=1deeb6a7 message=stream providerID=opencode session.id=ses_abc';
+    expect(parseErrorLogLine(info, "ses_abc")).toBeNull();
+    expect(parseErrorLogLine(
+      'timestamp=2026-12-02T03:41:35.077Z level=ERROR run=1deeb6a7 message="tool error" session.id=ses_abc error.error="x"',
+      "ses_abc",
+    )).toBeNull();
+  });
+
+  it("有错误事件但捞不到文案（字段编码又变了）仍要报，不能退回沉默", () => {
+    expect(parseErrorLogLine(logLine("ses_abc", "error.error.type=server_error"), "ses_abc"))
+      .toBe("stream error (opencode log carried no error message)");
+  });
+
+  it("日志路径从 worker 的 env 推（profile 可给 worker 单独的 XDG_DATA_HOME）", () => {
+    expect(opencodeLogPath({ XDG_DATA_HOME: "/custom/data" })).toBe("/custom/data/opencode/log/opencode.log");
+    expect(opencodeLogPath({ HOME: "/home/u" })).toBe("/home/u/.local/share/opencode/log/opencode.log");
+  });
+
+  it("日志路径从 worker 的 env 推（profile 可给 worker 单独的 XDG_DATA_HOME）", () => {
+    expect(opencodeLogPath({ XDG_DATA_HOME: "/custom/data" })).toBe("/custom/data/opencode/log/opencode.log");
+    expect(opencodeLogPath({ HOME: "/home/u" })).toBe("/home/u/.local/share/opencode/log/opencode.log");
+  });
+
+  it("watcher：从文件末尾开始，启动前已有的错误不重放；新追加的才回调", async () => {
+    const { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const root = mkdtempSync(join(tmpdir(), "afex-opencode-log-"));
+    const prevXdg = process.env.XDG_DATA_HOME;
+    try {
+      process.env.XDG_DATA_HOME = root;
+      const file = opencodeLogPath();
+      expect(file).toBe(join(root, "opencode", "log", "opencode.log"));
+      mkdirSync(join(root, "opencode", "log"), { recursive: true });
+      // 上一轮 attempt 的错误已经在文件里
+      writeFileSync(file, logLine("ses_abc", 'error.error="AI_APICallError: Free usage limit reached."') + "\n");
+
+      const seen: string[] = [];
+      const stop = getExecutor("opencode").watchExternalErrors!({
+        sessionId: "ses_abc",
+        onError: (m) => seen.push(m),
+        env: process.env,
+      });
+      expect(stop).toBeTypeOf("function");
+
+      // 启动之后再写一条（真实时序：错误总在第一行 stdout 之后才出现）
+      appendFileSync(file, logLine("ses_abc", 'error.error="AI_APICallError: Free usage limit reached. (2nd)"') + "\n");
+      const deadline = Date.now() + 4000;
+      while (!seen.length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      stop!();
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toContain("(2nd)");
+    } finally {
+      if (prevXdg === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = prevXdg;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+// ── compat 的 argv 落点（spec §6.4）：决策只经由 extra_flags 这一个既有通道进 argv ──

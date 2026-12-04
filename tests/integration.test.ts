@@ -11,7 +11,7 @@
 //   是为了避开 buildAgentEnv 自建 PATH 时对解释器查找的影响（见下一条）。
 // - FAKE_MODE & FAKE_PIDFILE 通过 profile.env 传到 agent 子进程。
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync, readFileSync, realpathSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -106,6 +106,25 @@ if (mode === "hang") {
   // 测试才有「只有配额卡在飞」的干净窗口（终态卡会把通知槽占掉，测不出提示通知的处境）。
   emit({ type: "system", subtype: "init", session_id: "sid-qw-" + process.pid });
   emit({ type: "system", subtype: "api_retry", error_status: 429, error: "rate limit exceeded", attempt: 1 });
+  process.on("SIGTERM", () => process.exit(0));
+  process.on("SIGINT", () => process.exit(0));
+  setInterval(() => {}, 1000);
+} else if (mode === "external-log") {
+  // 2026-12-02 真实故障复现（task_mx5ka4j0_48c4e8）：opencode 先正常吐 step_start，撞上免费档
+  // 额度后**只往自己的日志写一行错误**，stdout 一个字没有、进程也不退出 ⇒ 旧实现只能等全局超时。
+  // 事件按 opencode 的 JSON 格式发、日志按 opencode 的 logfmt 格式写 ⇒ 走生产代码里真实的 watcher。
+  emit({ type: "step_start", timestamp: Date.now(), sessionID: "ses_e2e_" + process.pid, part: { type: "step-start" } });
+  const fs2 = require("node:fs");
+  const p2 = require("node:path");
+  const logPath = process.env.FAKE_OPENCODE_LOG;
+  setTimeout(() => {
+    try {
+      fs2.mkdirSync(p2.dirname(logPath), { recursive: true });
+      fs2.appendFileSync(logPath, 'timestamp=' + new Date().toISOString().slice(0, 19) + 'Z level=ERROR run=e2e ' +
+        'message="stream error" providerID=opencode modelID=e2e-free session.id=ses_e2e_' + process.pid +
+        ' small=false agent=build mode=primary error.error="AI_APICallError: Free usage limit reached."\\n');
+    } catch {}
+  }, 500);
   process.on("SIGTERM", () => process.exit(0));
   process.on("SIGINT", () => process.exit(0));
   setInterval(() => {}, 1000);
@@ -329,6 +348,57 @@ suite("integration: 首步看门狗（worker 活着但零输出）", () => {
       expect(spawns).toBe(1);
     } finally {
       delete process.env.AGENT_EX_FIRST_OUTPUT_TIMEOUT_MS;
+    }
+  }, 40_000);
+});
+
+suite("integration: 外部日志里的终态错误（opencode 免费档静默挂死）", () => {
+  // 2026-12-02 真实故障（task_mx5ka4j0_48c4e8）：opencode 跑到第 25 步撞免费档额度，错误只写进
+  // 自己的日志，stdout 从 11:41:35 一直到 12:13:47（全局超时）一个字都没有 —— 白等 1932s，
+  // 落库只有一句 "timeout after 3000s"、result 0 字符。
+  // 首步看门狗救不了它：opencode 启动就吐 step_start，闸门早就解除了（上线后零触发）。
+  it("stdout 静默但厂商日志报了错 → 不等全局超时就落 failed，错误里带厂商原文", async () => {
+    const xdg = join(home, "xdg");
+    const logPath = join(xdg, "opencode", "log", "opencode.log");
+    process.env.XDG_DATA_HOME = xdg;
+    process.env.AGENT_EX_EXTERNAL_ERROR_GRACE_MS = "1500";
+    try {
+      // executor 用 opencode、bin 指向 fake agent：事件是 opencode 的 JSON、日志是 opencode 的
+      // logfmt ⇒ 走的是生产代码里那条真实的 watcher 路径（没有测试专用钩子）。
+      writeFileSync(join(home, "config.json"), JSON.stringify({
+        // compat 显式 v1：fakeAgent 不实现 `run --help`（探测会一直等到超时）——
+        // 这正是 spec §7 写明的 wrapper 代价，逃生舱就是显式 compat。本用例测的是 watcher，不是探测。
+        executors: { opencode: { bin: fakeAgent, extra_flags: [], compat: "v1" } },
+        profiles: {
+          oc: {
+            executor: "opencode",
+            // XDG_DATA_HOME 必须走 **profile env**：watcher 的契约是「worker 实际拿到的环境」
+            // （buildAgentEnv 只给 HOME/TMPDIR/PATH + profile env，不继承 runner 的 process.env），
+            // 只设测试进程的 XDG_DATA_HOME ⇒ watcher 会去 tail 真实的 ~/.local/share 日志，永远等不到这行。
+            env: { PATH: process.env.PATH ?? "", FAKE_MODE: "external-log", FAKE_OPENCODE_LOG: logPath, XDG_DATA_HOME: xdg },
+            cost: "free",
+          },
+        },
+        notify: { feishu_webhook_url: "https://example.invalid/hook", dry_run: true },
+        defaults: { profile: "oc", timeout_sec: 600 }, // 全局超时远晚于 watcher 的判定
+      }));
+
+      const r = await submit({ prompt: "quota hang", project_path: home });
+      const id = (r as { task_id: string }).task_id;
+      expect(await waitForTerminal(id, 25_000)).toBe("failed");
+
+      const t = openStore(join(home, "tasks.db")).getTask(id) as { error?: string; log_path?: string };
+      // 判据是「错误 + 之后静默」：文案要说清是静默，且必须带上厂商原文（stdout/stderr 都没有它）
+      expect(t.error).toMatch(/no output for 2s/i);
+      expect(t.error).toContain("Free usage limit reached");
+      const log = readFileSync(t.log_path!, "utf8");
+      // 留一行可诊断的事件，而不是只靠 DB 里那句 error
+      expect(log).toContain('"event":"external_error"');
+      // 只跑一次：额度是账号级共享的，重试只是白等
+      expect(log.split("\n").filter((l) => l.includes('"event":"spawn"')).length).toBe(1);
+    } finally {
+      delete process.env.XDG_DATA_HOME;
+      delete process.env.AGENT_EX_EXTERNAL_ERROR_GRACE_MS;
     }
   }, 40_000);
 });

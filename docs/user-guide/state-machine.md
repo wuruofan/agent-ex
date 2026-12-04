@@ -56,18 +56,35 @@
 
 ⇒ 任务最迟在 `timeout_sec + 8s` 进入终态，**不会永远停在 `running`**。
 
-### 首步看门狗：worker 一句话不说就快速失败
+### 两条「挂死」闸门：开局不说话 / 报错之后不说话
 
-除了单轮超时，runner 还有一道更早的闸门：**spawn 之后 10 分钟内 stdout 一行都没有 ⇒ 判定挂死**，
-杀掉进程树、8s 宽限后落 `failed`，`error` 形如
-`worker produced no output for 600s (round 1) — most likely the model hit its quota/rate limit …`。
+worker「活着但不出声」有两种形态，runner 各有一条闸门，收尾方式相同（killTree → 8s 宽限 → `failed`），
+都是**不重试**：额度是账号级共享的，重试只是再白等一轮（换 free 模型同样无效）。
 
-- **为什么需要它**：某些故障形态里 worker 进程活着、却既不输出也不退出（实测：opencode 撞上
-  免费档额度耗尽时报 `AI_APICallError: Free usage limit reached.`，然后就那么睡着）。没有这道闸门，
-  只能等 `timeout_sec`（默认 3600s）才落终态——任务在 `running` 上白躺一小时。
-- **判据是「首行 stdout」**：worker 只要吐出第一行事件就说明它开工了，之后卡住该由单轮超时管。
-- **不重试**：额度是**账号级共享**的，立即重试只是再白等一轮（换 free 模型同样无效）。
-- 阈值可用 `AGENT_EX_FIRST_OUTPUT_TIMEOUT_MS` 覆盖（毫秒，默认 600000）。
+**① 首步看门狗：spawn 之后 10 分钟没有第一行 stdout。**
+
+判据是「**首行**」：worker 只要吐出第一行事件就说明它开工了，之后卡住交给别的闸门。错误形如
+`worker produced no output for 600s (round 1) — most likely the model hit its quota/rate limit …`，
+阈值 `AGENT_EX_FIRST_OUTPUT_TIMEOUT_MS`（默认 600000）。
+
+> ⚠️ 它只覆盖「一句话都没说」。opencode 启动即吐 `step_start`，而真实故障里额度是在第 N 步才耗尽
+> ⇒ 形态是「说着说着不说了」。2026-11-24 与 2026-12-02 两次事故都属于这种，本闸门上线后零触发。
+
+**② 外部错误后静默：CLI 把错误写进自己的日志，stdout 却一个字没有。**
+
+opencode 免费档额度耗尽就是这种：`AI_APICallError: Free usage limit reached.` **只**出现在
+`~/.local/share/opencode/log/opencode.log`，stdout / stderr 全空、进程也不退出。
+runner 盯住这份日志（按 `session.id` 认领，并发任务不会串味），看到本任务的 `ERROR` 后再等 **180s**：
+
+- 期间**有** stdout 出现 ⇒ 撤销判定。那是可恢复错误（429 / overloaded / 连接重置），CLI 自己重试回来了；
+  实测这类「错误后多久恢复」是 0–89s，180s 取的是它的两倍。
+- 期间**仍然没有** ⇒ 判定挂死并落 `failed`，`error` 带上厂商原文：
+  `worker reported a terminal error and then produced no output for 180s (round 1) — the CLI hangs instead of exiting … vendor error: AI_APICallError: Free usage limit reached.`
+
+阈值 `AGENT_EX_EXTERNAL_ERROR_GRACE_MS`（默认 180000）。日志解析**不认措辞**、只认字段
+（`level=ERROR` + `message="stream error"` + `session.id`）：这套措辞换过（`Rate limit exceeded.` →
+`Free usage limit reached.`），字段编码也换过（扁平 `error.error="…"` 与结构化
+`error.error.message="…"` 并存），按措辞匹配在它们面前必然漏。原文只用来决定要不要推 ⚠️ 配额卡。
 
 > 2026-11-16 修：旧实现把「落终态」挂在 agent 的 `close` 事件上（进程退出**且** stdio 全关），
 > 管道被逃逸孙进程占住时该事件永不触发 —— 真实任务 `task_mwhlwihp_29b736` 因此在 `running`

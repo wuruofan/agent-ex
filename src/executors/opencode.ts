@@ -1,5 +1,8 @@
 import type { AgentEvent, Executor } from "./types.js";
 import { isQuotaSignal } from "./quota.js";
+import { tailFile } from "./log-tail.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 /**
  * opencode executor (https://opencode.ai/docs/cli)
@@ -24,6 +27,10 @@ import { isQuotaSignal } from "./quota.js";
  *   实测样本（minimax 配额耗尽）：`{"type":"error","error":{"name":"APIError","data":{"message":
  *   "当前已达到 Token Plan 用量上限。… (2067)","statusCode":429,"isRetryable":true,…}}}` ——
  *   `statusCode` 是 **number**（不是字符串），`message` 是含平台错误码的完整长句。
+ *
+ * ⚠️ **不是所有错误都会走到 stdout。** 免费档额度耗尽（`Free usage limit reached.`）只写进
+ * opencode 自己的日志，stdout 一行都没有、进程也不退出 ⇒ `parseEvent` 永远看不到它。
+ * 这条路要另开一个观测面，见下面的 `watchExternalErrors`。
  */
 export const opencodeExecutor: Executor = {
   name: "opencode",
@@ -93,4 +100,53 @@ export const opencodeExecutor: Executor = {
     //    （`"" ?? x === ""`），把成功任务判成 failed。判定交给「最后一段 text + exit code」。
     return sessionId ? { sessionId } : null;
   },
+  // 免费档额度耗尽时 opencode 只写自己的日志（见文件头 ⚠️）。这里只负责把那行错误捞出来，
+  // 不判断终态——「错误之后还有没有 stdout」由 runner 定（它看得见 stdout，我们看不见）。
+  watchExternalErrors({ sessionId, onError, env }) {
+    return tailFile(opencodeLogPath(env), (line) => {
+      const message = parseErrorLogLine(line, sessionId);
+      if (message) onError(message);
+    });
+  },
 };
+
+/**
+ * opencode 的日志文件路径（`Global.Path.data` = `$XDG_DATA_HOME || ~/.local/share`，再加 `/opencode/log`）。
+ *
+ * `env` 必须是 **worker 实际拿到的环境**：profile 可以给 worker 单独设 `XDG_DATA_HOME`，
+ * 那时 CLI 写的目录与 runner 自己的默认目录不同（见 Executor.watchExternalErrors 的契约）。
+ */
+export function opencodeLogPath(env: NodeJS.ProcessEnv = process.env): string {
+  const dataHome = env.XDG_DATA_HOME || join(env.HOME || homedir(), ".local", "share");
+  return join(dataHome, "opencode", "log", "opencode.log");
+}
+
+/**
+ * 从 opencode 日志的一行里取出**本任务**的终态错误；不相关返回 null。
+ *
+ * 为什么按字段判而**不按措辞**：这套措辞换过，而且换得毫无预告——
+ *  - 2026-08：`Error from provider (Console): Rate limit exceeded. Please try again later.`（8 次）
+ *  - 2026-11 起：`Free usage limit reached. Free models work in OpenCode…`（19 次）
+ *  - 期间还有 `The inference service is overloaded.` / `ECONNRESET` / `Endpoint is unavailable.`
+ * 而且日志里同一类事件的**字段编码**也换过（2026-08 起出现结构化写法，与扁平字符串并存）：
+ *  - 扁平：`error.error="AI_APICallError: Free usage limit reached…"`
+ *  - 结构化：`error.error.message="Streaming response failed: [502] …" error.error.type=server_error`
+ * ⇒ 只认「level=ERROR + message="stream error" + session.id 命中」，文案原样带回。
+ * 措辞只在推卡片时用来判断「像不像配额」（quota.ts），绝不能拿它决定要不要报错。
+ *
+ * 为什么必须按 `session.id` 过滤：这份日志是**全局共享**的，并发任务的错误会交错写在同一个文件里；
+ * 不按 session 过滤就会把别人的错误算到这个任务头上（跨任务污染）。
+ */
+export function parseErrorLogLine(line: string, sessionId: string): string | null {
+  if (!line.includes("level=ERROR")) return null;
+  if (!line.includes('message="stream error"')) return null;
+  const sessionPattern = new RegExp(`\\bsession\\.id=${sessionId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`);
+  if (!sessionPattern.test(line)) return null;
+
+  const field = /error\.error\.message="((?:[^"\\]|\\.)*)"/.exec(line)
+    ?? /error\.error="((?:[^"\\]|\\.)*)"/.exec(line);
+  const raw = field?.[1]?.replace(/\\"/g, '"').replace(/\\\\/g, "\\").trim();
+  // 有错误事件但捞不到文案（字段编码再变一次就会这样）：仍然要报——宁可文案粗糙，
+  // 也不能退回「什么都不说、等到超时」。这是本模块唯一的兜底，别删。
+  return raw || "stream error (opencode log carried no error message)";
+}

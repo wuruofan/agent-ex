@@ -9,6 +9,7 @@ import { openStore, type Task, type TaskPatch } from "./store.js";
 import { loadConfig, resolveEnvPlaceholders } from "./config.js";
 import { getExecutor } from "./executors/types.js";
 import { isFileMutatingTool } from "./executors/file-tools.js";
+import { isQuotaSignal } from "./executors/quota.js";
 import { buildAgentEnv } from "./agent-env.js";
 import { wrapInitialPrompt, wrapContinuePrompt, extractNeedsInput } from "./prompt.js";
 import { resolveZenFreeEnv } from "./zen-free.js";
@@ -64,10 +65,32 @@ const TIMEOUT_FINALIZE_GRACE_MS = 8000;
  * ⚠️ 前提：现有两个 executor 都是「启动即出首行」（claude 的 `stream-json` init 事件、
  * opencode 的 `step_start`）。将来若接入一个「攒到跑完才输出」的 executor，这条判据会把
  * 合法的长任务误判成 stall ⇒ 接新 executor 时先确认它会不会立刻吐第一行。
+ *
+ * ⚠️ 它盖不住**真实的高频形态**：opencode 启动即吐 `step_start`（看门狗当场解除），撞额度发生在
+ * 第 N 步 ⇒ 任务「说着说着不说了」。2026-11-24 / 2026-12-02 两次真实故障都属于这种，本闸门
+ * 上线后零触发。运行中期的静默改由 `EXTERNAL_ERROR_GRACE_MS` 那条路接管（见下）。
  */
 const FIRST_OUTPUT_TIMEOUT_MS = (() => {
   const v = Number(process.env.AGENT_EX_FIRST_OUTPUT_TIMEOUT_MS);
   return Number.isFinite(v) && v > 0 ? v : 600_000;
+})();
+
+/**
+ * 外部日志里的终态错误：看到错误之后，再等多久**仍无 stdout** 才判定「CLI 死在请求里」。
+ *
+ * 为什么需要「错误 + 静默」两个条件，而不是见到错误就杀：CLI 会把**可恢复**的 stream error
+ * 也写进同一份日志（429 / overloaded / ECONNRESET），然后自己重试并继续干活。实测 82 组
+ * 「日志错误 ↔ 任务日志」配对里，恢复正常的那些在错误之后 0–89s 就又有 stdout；
+ * 真正死掉的（2026-11-24 / 2026-12-02 两次免费档额度耗尽）则是**永远**不再有任何输出。
+ *
+ * 取 180s ≈ 实测最大恢复间隔（89s）的 2 倍，且从**第一条**错误起算（不随重复错误续期）：
+ * 既不误杀「正在重试」的活任务，又比全局超时（任务常见 3000–3600s）快一个数量级。
+ * 这个数只影响「多久发现」，不影响裁决方向。
+ * 可用 AGENT_EX_EXTERNAL_ERROR_GRACE_MS 覆盖（毫秒）——集成测试走短阈值。
+ */
+const EXTERNAL_ERROR_GRACE_MS = (() => {
+  const v = Number(process.env.AGENT_EX_EXTERNAL_ERROR_GRACE_MS);
+  return Number.isFinite(v) && v > 0 ? v : 180_000;
 })();
 
 // 瞬态重试：agent 自身内部重试耗尽后仍把 429/529 当作终态报错时，runner 再兜底重试。
@@ -101,8 +124,11 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 interface RunOutcome {
   timedOut: boolean;
   /**
-   * 首步看门狗判定：worker 进程活着但 stdout 一行都没出（典型成因：模型额度/限流耗尽后 CLI 静默挂死）。
-   * 与 timedOut 互斥：看门狗先到 ⇒ 走 stall 分支（不重试——额度是账号级共享的，重试只是白等）。
+   * 判定 worker 挂死，且**不该重试**。两条路都归到它：
+   * ① 首步看门狗：spawn 之后一行 stdout 都没有；
+   * ② 外部错误后静默（`EXTERNAL_ERROR_GRACE_MS`）：CLI 报了一个终态错误（只写进它自己的日志），
+   *    之后再没有任何 stdout——典型成因是模型额度/限流耗尽后 CLI 挂在请求里。
+   * 与 timedOut 互斥：谁先到谁收尾。
    */
   stalled: boolean;
   question: string | null;
@@ -402,6 +428,70 @@ async function main(): Promise<void> {
       }, firstOutputMs);
       firstOutputTimer.unref();
 
+      // ── 外部终态错误：观测面不在 stdout 上 ────────────────────────────────
+      // opencode 撞免费档额度耗尽时只往自己的日志写错误，stdout 一个字没有（见
+      // EXTERNAL_ERROR_GRACE_MS）。这里把「错误 + 之后一直静默」收敛成和首步看门狗同样的收尾：
+      // killTree → 8s 宽限 → failed，只是错误文案带上厂商原文。
+      //
+      // 三个函数职责分开，别合并：
+      //  - armExternalError：收到外部错误 ⇒ 起/续一个静默计时器（不算终态）；
+      //  - disarmExternalError：只要 stdout 又动了 ⇒ 撤销候选（CLI 自己重试成功了）；
+      //  - startExternalWatch：把观测面接上（session 未知时不接，拿到第一行后再调一次）。
+      let externalError: string | null = null;
+      let externalTimer: NodeJS.Timeout | null = null;
+      let stopExternalWatch: (() => void) | null = null;
+
+      const disarmExternalError = (): void => {
+        externalError = null;
+        if (externalTimer) { clearTimeout(externalTimer); externalTimer = null; }
+      };
+
+      const armExternalError = (message: string): void => {
+        if (timedOut || stalled || forceFinalized || shuttingDown) return;
+        externalError = message; // 原文取最新一条（重试时每个 attempt 各写一行）
+        // ⚠️ 计时器**不续期**：从**第一条**错误起算。若每条重复错误都重置计时，"边重试边续期"
+        // 会让它永不触发——而重试的终点本来就在 3 次之内（AI SDK），恢复期的实测上界是 89s，
+        // 从第一条算 180s 仍然留了两倍余量。
+        if (externalTimer) return;
+        externalTimer = setTimeout(() => {
+          externalTimer = null;
+          if (timedOut || stalled || forceFinalized || shuttingDown) return;
+          stalled = true; // 不重试：额度是账号级共享的，重试只是再白等一轮
+          stallMessage = buildSilentAfterError(Math.round(EXTERNAL_ERROR_GRACE_MS / 1000), task.rounds, externalError ?? message);
+          log.write(JSON.stringify({ type: "_runner", event: "external_error", round: task.rounds, attempt, message: trunc(message, 400) }) + "\n");
+          if (firstOutputTimer) { clearTimeout(firstOutputTimer); firstOutputTimer = null; }
+          clearTimeout(timeoutTimer);
+          if (stopExternalWatch) { stopExternalWatch(); stopExternalWatch = null; }
+          // 配额卡走和「stdout 里识别到 429」同一条路，文案用厂商原文，不重新拼关键词。
+          if (!quotaWarned && isQuotaSignal(undefined, message)) {
+            quotaWarned = true;
+            pushQuotaWarning(cfg, task, { message: message.slice(0, 400) });
+          }
+          if (child.pid !== undefined) killTree(child.pid);
+          forceFinalizeTimer = setTimeout(() => {
+            forceFinalized = true;
+            const text = (resultText ?? lastAssistantText ?? "").trim();
+            finalize(store, task, "failed", { error: stallMessage, result: trunc(text) }, cfg);
+            resolve({ timedOut: false, stalled: true, question: null, resultText, resultIsError, stderrTail, lastAssistantText, code: null });
+            void exitAfterNotify(store, task);
+          }, TIMEOUT_FINALIZE_GRACE_MS);
+        }, EXTERNAL_ERROR_GRACE_MS);
+        externalTimer.unref();
+      };
+
+      /** 接上外部错误源。session_id 首轮要等第一行才知道 ⇒ 那里会再调一次；已有则立即接。 */
+      const startExternalWatch = (): void => {
+        if (stopExternalWatch || !task.session_id || !executor.watchExternalErrors) return;
+        try {
+          stopExternalWatch = executor.watchExternalErrors({ sessionId: task.session_id, onError: armExternalError, env: agentEnv });
+        } catch (e) {
+          // 观测面起不来只是少一个信号，绝不能影响任务本身（可观测性只能是加法）。
+          log.write(JSON.stringify({ type: "_runner", event: "external_watch_failed", error: String(e) }) + "\n");
+          stopExternalWatch = null;
+        }
+      };
+      startExternalWatch();
+
       const rl = createInterface({ input: child.stdout! });
       rl.on("line", (line) => {
         // 首行 stdout = worker 真的开工了 ⇒ 解除首步看门狗（之后卡住该由全局超时管）。
@@ -409,11 +499,17 @@ async function main(): Promise<void> {
           gotOutput = true;
           if (firstOutputTimer) { clearTimeout(firstOutputTimer); firstOutputTimer = null; }
         }
+        // worker 又说话了 ⇒ 外部日志里那条错误不是终态（CLI 自己重试回来了）。
+        disarmExternalError();
         log.write(line + "\n");
         const ev = executor.parseEvent(line);
         if (!ev) return;
         const patch: TaskPatch = {};
-        if (ev.sessionId && !task.session_id) { patch.session_id = ev.sessionId; task.session_id = ev.sessionId; }
+        if (ev.sessionId && !task.session_id) {
+          patch.session_id = ev.sessionId;
+          task.session_id = ev.sessionId;
+          startExternalWatch(); // 拿到 session 才能认领厂商日志里的行（首轮在这里接上）
+        }
         if (ev.toolUse) {
           // files_changed 记「改过什么」不是「碰过什么」：只读工具（Read/Grep/Glob…）带 file 也不进。
           // 判据见 executors/file-tools.ts；progress 不受影响，仍如实回显最近一次工具调用。
@@ -439,6 +535,9 @@ async function main(): Promise<void> {
       child.on("close", (code) => {
         clearTimeout(timeoutTimer);
         if (firstOutputTimer) { clearTimeout(firstOutputTimer); firstOutputTimer = null; }
+        // worker 已经退出了 ⇒ 外部错误候选和观测面都没用了（最坏是它自己把错误报了，走 result 分支）。
+        disarmExternalError();
+        if (stopExternalWatch) { stopExternalWatch(); stopExternalWatch = null; }
         // agent 已经退出 ⇒ 注销它（退出前不该再杀一个已经死掉的 pid）。
         detachAgent();
         // agent 正常退出了 ⇒ 宽限内的强制收尾不再需要（否则会把已完成的活判成超时失败）
@@ -487,7 +586,8 @@ async function main(): Promise<void> {
   const finalText = (o.resultText ?? o.lastAssistantText ?? "").trim();
   const question = o.question;
   if (o.stalled) {
-    // 首步看门狗判定：worker 压根没开工（多半是模型额度/限流耗尽后 CLI 静默挂死）。
+    // 两条路都归到这里：① 首步看门狗（一行 stdout 都没有）；② 外部错误之后一直静默。
+    // 共同点：worker 已经死了，重试只是白等。
     // 已被「强制收尾」路径落过终态就别再落一次（与 timeout 分支同理）。
     if (!forceFinalized) {
       finalize(store, task, "failed", { error: stallMessage, result: trunc(finalText) }, cfg);
@@ -574,6 +674,17 @@ function buildStallError(seconds: number, round: number, stderrTail: string): st
   const tail = stderrTail.trim();
   const hint = tail ? `; worker stderr: ${trunc(tail, 300)}` : "";
   return `worker produced no output for ${seconds}s (round ${round}) — most likely the model hit its quota/rate limit and the CLI hangs instead of failing${hint}`;
+}
+
+/**
+ * 「报错之后就沉默」的文案（见 EXTERNAL_ERROR_GRACE_MS）。
+ *
+ * 必须带上**厂商原文**：这条错误只存在于 CLI 自己的日志里，stdout 与 stderr 都是空的
+ * （2026-12-02 实测：opencode 免费档把 `Free usage limit reached.` 写进自己的日志后就不再出声）。
+ * 不把原文带出来，用户看到的仍然是一句「它静默了」，等于什么都没说。
+ */
+function buildSilentAfterError(seconds: number, round: number, vendorMessage: string): string {
+  return `worker reported a terminal error and then produced no output for ${seconds}s (round ${round}) — the CLI hangs instead of exiting (most likely quota/rate limit). vendor error: ${trunc(vendorMessage, 400)}`;
 }
 
 /**

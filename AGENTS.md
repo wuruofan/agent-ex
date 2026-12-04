@@ -61,6 +61,7 @@
 | [`CHANGELOG.md`](CHANGELOG.md) | 版本历史（每个版本号只发布一次；同时是 GitHub Release 正文） |
 | **AGENTS.md**（本文件） | 怎么**改**：硬约束、连带改动、测试流程 |
 | `docs/specs/` `docs/reviews/` `docs/plans/` `docs/designs/` | 深层设计与归因（「当初为什么这么定」） |
+| [`docs/research/`](docs/research/) | 外部依赖 / 上游版本升级的调研与影响分析（实测证据 + 兼容方案；结论成熟后再上升为 spec / plan） |
 
 - **npm 包页面的 README = 仓库根 `README.md`，逐字节相同** ⇒ 想改 npm 页面就改它。
 - npm 按项目根的目录顺序 glob `{README,README.*}` 取 README（不按文件名排序）⇒ 项目根**只能有一个** README，中文版放 `docs/`。

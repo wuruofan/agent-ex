@@ -26,6 +26,23 @@ export interface Executor {
   buildModelListCommand?(bin: string, provider: string): string[];
   /** 解析 CLI stdout 的一行；无法识别返回 null。 */
   parseEvent(line: string): AgentEvent | null;
+  /**
+   * 可选：观测**不在 stdout 上**的错误。
+   *
+   * 为什么需要这个口子：opencode 撞上免费档额度耗尽时，既不往 stdout 输出、也不退出，
+   * 只把错误写进自己的日志（2026-12-02 实测：stdout 静默 1932s，直到全局超时；
+   * 错误原文只在 `~/.local/share/opencode/log/opencode.log` 里）。stdout 是空的，
+   * 任何基于 stdout 的正则/看门狗都无从下手。
+   *
+   * 契约：实现方只管「看到本 session 的错误就回调」，**不要**自己判断终态、也不要杀进程——
+   * 「这条错误之后还有没有 stdout」只有 runner 知道（可恢复的错误 CLI 会自己重试并继续输出）。
+   * 返回 stop()；返回 null = 该 executor 没有可观测的外部错误源。
+   *
+   * `env` 是 worker **实际拿到的**环境（`buildAgentEnv` 的产物）：日志路径必须从它推，
+   * 不能读 runner 自己的 `process.env`——profile 里可以给 worker 单独设 `XDG_DATA_HOME`，
+   * 那时 CLI 写的地方与 runner 的默认路径不是同一个目录，读错了就静默失明。
+   */
+  watchExternalErrors?(args: { sessionId: string; onError: (message: string) => void; env: NodeJS.ProcessEnv }): (() => void) | null;
 }
 
 import { claudeExecutor } from "./claude.js";
