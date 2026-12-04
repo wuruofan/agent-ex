@@ -164,6 +164,11 @@ describe("init 的 CLI 探测与选择", () => {
   it("yes/no 型提问用 (y/N) / (Y/n) 形式", async () => {
     const home = join(dir, "home4");
     process.env.AGENT_EX_HOME = home;
+    // `(Y/n)` 只在「环境里已有该 provider 的密钥」时才出现（collectSecret 的 detect 分支）。
+    // 不设它 ⇒ 这个问题根本不问 ⇒ 断言必红。测试必须自己声明前提，不能指望跑测机器的环境
+    // （2026-12-04：这条在没配 MINIMAX_API_KEY 的机器上一直红，包含 main）。
+    const prevKey = process.env.MINIMAX_API_KEY;
+    process.env.MINIMAX_API_KEY = "sk-test-000000000000";
     // ⚠️ 提问走 readline（直接写 process.stdout.write），**不经过 console.log**
     const out: string[] = [];
     const origWrite = process.stdout.write.bind(process.stdout);
@@ -178,6 +183,8 @@ describe("init 的 CLI 探测与选择", () => {
       );
     } finally {
       (process.stdout as unknown as { write: unknown }).write = origWrite;
+      if (prevKey === undefined) delete process.env.MINIMAX_API_KEY;
+      else process.env.MINIMAX_API_KEY = prevKey;
     }
     const text = out.join("");
     // 旧形式不该再出现
