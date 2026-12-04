@@ -68,7 +68,7 @@ export function profileModelLabel(env: Record<string, string> | undefined): stri
   return placeholder ? placeholder[1] : fromOpencode;
 }
 
-/** 解析 `opencode models <provider>` 的 stdout → 模型 id 数组（每行一个完整 id）。 */
+/** 解析 `opencode models`（无参、全量）的 stdout → 模型 id 数组（每行一个完整 id）。 */
 export function parseModelList(stdout: string): string[] {
   return stdout
     .split(/\r?\n/)
@@ -156,7 +156,7 @@ export async function checkModelLiveness(
 
   let argv: string[];
   try {
-    argv = build.call(ex, bin, ref.provider);
+    argv = build.call(ex, bin);
   } catch {
     return "unknown";
   }

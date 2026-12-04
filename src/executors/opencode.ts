@@ -22,7 +22,8 @@ import { join } from "node:path";
  * - 一次 run 含**多个 step**（每个 LLM 回合一个）：`step_start → (tool_use|text)* → step_finish`；
  *   只有最后一个 step 的 `part.reason === "stop"`。
  * - **没有终态 result 对象**（claude 有）：最终结果 = 最后一段 text。
- * - 字段命名：`sessionID`（驼峰）出现在**每一行**顶层；工具入参在 `part.state.input.filePath`。
+ * - 字段命名：`sessionID`（驼峰）出现在**每一行**顶层；工具入参在 `part.state.input`，
+ *   文件路径字段 1.x 是 `filePath`、2.x 是 `path`（见下方 tool_use 分支）。
  * - 错误：`error.name` + `error.data.{message,statusCode,isRetryable,responseBody,metadata}`。
  *   实测样本（minimax 配额耗尽）：`{"type":"error","error":{"name":"APIError","data":{"message":
  *   "当前已达到 Token Plan 用量上限。… (2067)","statusCode":429,"isRetryable":true,…}}}` ——
@@ -43,9 +44,12 @@ export const opencodeExecutor: Executor = {
       // prompt 由 runner 写入 stdin（opencode 在 stdin 非 TTY 时读取它），不进 argv。
     ];
   },
-  buildModelListCommand(bin, provider) {
-    // `opencode models <provider>`：每行一个完整 `provider/model`，无表头，exit 0。
-    return [bin, "models", provider];
+  buildModelListCommand(bin) {
+    // `opencode models`（无参）：每行一个完整 `provider/model`，无表头，exit 0。
+    // ⚠️ 不要传 provider：1.x 支持、2.x 不认（2026-12-04 实测 2.4.4 上 `models <provider>` 直接失败），
+    // 而两版无参输出同构（378 / 376 行，同一个 id 1:1 命中）⇒ 传参只省几行，代价是 2.x 上
+    // 整条探测判成 unknown，doctor 误报「模型存活无法验证」。
+    return [bin, "models"];
   },
   parseEvent(line) {
     let j: unknown;
@@ -70,9 +74,13 @@ export const opencodeExecutor: Executor = {
       // 真实入参在 part.state.input（旧实现读 part.input，导致 file 恒为 null、files_changed 永远为空）。
       const state = part?.state as Record<string, unknown> | undefined;
       const input = (state?.input ?? part?.input ?? o.input) as Record<string, unknown> | undefined;
+      // 路径字段随版本变形：1.x 是 `filePath`，2.x 把工具参数拍平成 `path`
+      // （2026-12-04 实测 2.4.4：`part.state.input.path`）。只读工具的 `path` 也可能命中，
+      // 但 files_changed 还有 isFileMutatingTool 一道过滤，不会把「读过的目录」写进清单。
       const file = typeof input?.filePath === "string" ? input.filePath
         : typeof input?.file_path === "string" ? input.file_path
-          : null;
+          : typeof input?.path === "string" ? input.path
+            : null;
       return withSession({ toolUse: { name: toolName, file } });
     }
 

@@ -128,10 +128,12 @@ describe("checkModelLiveness", () => {
     expect(called).toBe(false);
   });
 
-  it("builds the opencode argv as [bin, 'models', provider]", async () => {
+  it("builds the opencode argv as [bin, 'models'] with no provider filter", async () => {
     let seen: string[] = [];
     const run: RunImpl = async (argv) => { seen = argv; return { code: 0, stdout: "prov/Live\n", stderr: "" }; };
     await checkModelLiveness(ref, { bin: "/bin/opencode", executor: "opencode", runImpl: run });
-    expect(seen).toEqual(["/bin/opencode", "models", "prov"]);
+    // 不能带 provider：opencode 1.x 认 `models <provider>`，2.x 不认（2026-12-04 实测 2.4.4 直接失败），
+    // 带参会让 2.x 上整条探测判成 unknown、doctor 误报「模型存活无法验证」。
+    expect(seen).toEqual(["/bin/opencode", "models"]);
   });
 });

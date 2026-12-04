@@ -145,6 +145,47 @@ describe("opencode executor — v1.19.6 校准样本", () => {
   });
 });
 
+/**
+ * v2.4.4 校准样本（2026-12-04 真机实测，一次真写文件的 run）。
+ *
+ * 与 1.19.6 的差别全在 tool_use 的形状：2.x 把工具参数拍平成 `part.state.input.path`，
+ * 而 1.x 是 `input.filePath`。解析器只认 filePath 时，任务能正常完成、事件也能解析，
+ * 唯独 `files_changed` 永远是空数组 —— 真机验证就是这么发现的（文件已创建，清单为空），
+ * 单测里没有任何样本能暴露它，因为旧 fixture 全是 1.x 的。
+ */
+describe("opencode executor — v2.4.4 校准样本", () => {
+  const ex = getExecutor("opencode");
+  const l244 = readFileSync(join(here, "fixtures/opencode-events-2.4.4.jsonl"), "utf8").split("\n").filter(Boolean);
+
+  it("样本非空且覆盖 step_start / tool_use / text / step_finish", () => {
+    const types = l244.map((l) => JSON.parse(l).type);
+    expect(types).toEqual([
+      "step_start", "tool_use", "step_finish",
+      "step_start", "tool_use", "step_finish",
+      "step_start", "text", "step_finish",
+    ]);
+  });
+
+  it("write 的路径从 part.state.input.path 取到（2.x 的字段名）", () => {
+    // 这条会在「只认 filePath」时变红：file 变成 null，files_changed 又回到"永远为空"。
+    expect(ex.parseEvent(l244[1])?.toolUse).toEqual({
+      name: "write",
+      file: "/tmp/ocprobe-real/probe-2x.txt",
+    });
+  });
+
+  it("shell 的 command 不会被误当成文件路径", () => {
+    const ev = ex.parseEvent(l244[4]);
+    expect(ev?.toolUse).toEqual({ name: "shell", file: null });
+  });
+
+  it("text 仍是整段快照，sessionID 在顶层", () => {
+    const ev = ex.parseEvent(l244[7]);
+    expect(ev?.assistantText).toContain("DONE");
+    expect(ev?.sessionId).toBe("ses_dbfd91758ffevZWhtDURy52gkp");
+  });
+});
+
 // ── 外部日志错误（2026-12-02 事故：免费档额度耗尽只在厂商日志里，stdout 一个字没有） ──
 // 这些用例钉住两件事：① 解析不靠措辞，靠「level=ERROR + stream error + session.id」；
 // ② watcher 从文件末尾开始，**不重放**启动前已有的错误行（否则续跑任务会被上一轮的错误杀掉）。

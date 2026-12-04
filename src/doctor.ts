@@ -744,7 +744,7 @@ export async function doctor(opts: { home?: string; userHome?: string; send?: bo
       findings.push({
         severity: "error",
         title: `Profile "${name}" points at a model that is not available`,
-        detail: `model "${ref.model}" is not in the output of "${bin} models ${ref.provider}". opencode fails such tasks within a second with a bare "Unexpected server error", so dispatch is refused before it starts.`,
+        detail: `model "${ref.model}" is not in the output of "${bin} models". opencode fails such tasks within a second with a bare "Unexpected server error", so dispatch is refused before it starts.`,
         // fix 必须是**可复制执行**的命令（仓库惯例：doctor 的每条 finding 都给得出下一步）。
         // profile set 会校验 JSON 与 model 字段，天然是这里的正确入口。
         fix: `agent-ex profile set ${name} OPENCODE_CONFIG_CONTENT '{"model":"${ref.provider}/<a-model-that-exists>"}'`,
@@ -753,7 +753,7 @@ export async function doctor(opts: { home?: string; userHome?: string; send?: bo
       findings.push({
         severity: "warn",
         title: `Model liveness for profile "${name}" could not be verified`,
-        detail: `Could not list models via "${bin} models ${ref.provider}" (command failed, timed out, or returned nothing). model "${ref.model}" may or may not still exist; dispatch is not blocked.`,
+        detail: `Could not list models via "${bin} models" (command failed, timed out, or returned nothing). model "${ref.model}" may or may not still exist; dispatch is not blocked.`,
       });
     }
   }

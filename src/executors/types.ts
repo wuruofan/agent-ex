@@ -19,11 +19,15 @@ export interface Executor {
    */
   buildCommand(bin: string, extraFlags: string[], resumeSessionId?: string): string[];
   /**
-   * 可选：构造「列出某 provider 下可用模型」的完整 argv（含 bin 作为第 0 位）。
+   * 可选：构造「列出可用模型」的完整 argv（含 bin 作为第 0 位）。
    * 不实现 = 该 executor 没有模型列举能力 ⇒ 模型存活探测视为 unsupported（放行）。
    * 同样**不要**原样传给 spawn(bin, argv)，调用方需 slice(1)。
+   *
+   * ⚠️ 只允许**无参**列举：把筛选条件交给调用方在返回值里比对。
+   * 传 provider 这类过滤参数是版本相关的（opencode 1.x 认 `models <provider>`、2.x 不认），
+   * 而两版的无参输出格式一致 ⇒ 传参只省几行，却让新版本整条探测判成 unknown。
    */
-  buildModelListCommand?(bin: string, provider: string): string[];
+  buildModelListCommand?(bin: string): string[];
   /** 解析 CLI stdout 的一行；无法识别返回 null。 */
   parseEvent(line: string): AgentEvent | null;
   /**
