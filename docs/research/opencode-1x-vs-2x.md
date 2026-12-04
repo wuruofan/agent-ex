@@ -52,6 +52,11 @@
 - ✅ `--standalone` 下进程树为 `opencode run …` → `opencode.exe serve --stdio --port 0`（子进程）。
   `SIGTERM` 掉 client 后，子进程**一并消失** ⇒ 杀进程树即可取消任务。
 - ✅ 共享 service 是独立进程 `opencode.exe serve --service`，**client 被杀它仍存活**。
+- ✅ **`opencode models`（无参）会拉起这个共享 service**：把 opencode 进程全杀干净后只跑一次
+  `models`，`serve --service` 立刻重新出现且不退出（2026-12-04 实测 2.4.4；1.x 不会）。
+  ⇒ 「列模型做存活预检」**不是无副作用的只读操作**，它会在用户机器上留下一个常驻后台服务。
+  任务侧仍然安全（`--standalone` 走私有 server），但集成方不该把预检当「只读」来用，
+  也不该在预检后顺手 kill 这个 service —— 它可能是用户的 TUI 正在用的那个。
 - ⚠️ **残留 service 存在时，非 standalone 的 `run` 直接 `exit 137`、stdout 全空**；
   杀掉该 service 后同一命令立即正常。这是**静默死**：调用方只能看到「零输出 + 异常退出码」，
   无法自诊断。⇒ 依赖默认行为是不可靠的。
@@ -180,6 +185,8 @@
 - [ ] 若用 `--help` 探测能力：**合并 stdout + stderr**（1.x 的 help 全在 stderr、2.x 全在 stdout，✅ 实测；只读 stdout 会在 1.x 上拿到空串）
 - [ ] `tool_use` 路径按 `path → filePath → file_path` 兼容读取
 - [ ] `models` 不带位置参数
+- [ ] 别把「列模型」当只读预检：2.x 会顺带拉起常驻 `serve --service`（✅ 实测），
+      别在预检后 kill 它 —— 可能是用户 TUI 正在用的那个
 - [ ] 日志同时认 `session.id=` 与 `sessionID=`
 - [ ] 错误事件同时认 `error.data.message` 与 `error.message`
 - [ ] 不把「stdout 为空」当作唯一存活判据（2.x 有 137 静默死）
