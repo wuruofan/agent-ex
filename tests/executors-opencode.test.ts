@@ -186,6 +186,71 @@ describe("opencode executor — v2.4.4 校准样本", () => {
   });
 });
 
+// ── v2.4.4 的错误路径（2026-12-05 真机实测：指向坏 endpoint 的一次真实失败） ──
+/**
+ * 1.x 额度耗尽时 stdout 一个字都没有，只能靠厂商日志（见下一节）。
+ * 2.x 反过来了：错误直接以 `type:"error"` 事件走 stdout；日志行则三重不匹配 ——
+ * `message="Failed to drain Session"`（不是 stream error）、`sessionID=`（不是 session.id）、
+ * 文案在 `cause=`（不是 error.error）。也就是「日志通道失效、stdout 通道补上」。
+ *
+ * 两条都要钉住：少了前者，2.x 的配额耗尽又退回「静默等到超时」；
+ * 少了后者，有人"顺手放宽"日志匹配就会误伤 1.x 那些无害的 `Failed to fetch models.dev`
+ * （实测 163 行，全都是 level=ERROR）。
+ */
+describe("opencode executor — v2.4.4 错误路径", () => {
+  const ex = getExecutor("opencode");
+  const errLines = readFileSync(join(here, "fixtures/opencode-events-2.4.4-error.jsonl"), "utf8")
+    .split("\n").filter(Boolean);
+
+  it("样本是真实失败：step_start → retry → retry → error", () => {
+    expect(errLines.map((l) => JSON.parse(l).type)).toEqual(["step_start", "retry", "retry", "error"]);
+  });
+
+  it("error 事件产出 isError 终态与完整文案（2.x 下这是配额的唯一可见通道）", () => {
+    // 变红条件：error 分支回退成「只认 error.data.message」而漏掉扁平的 error.message。
+    expect(ex.parseEvent(errLines[3])?.result).toEqual({
+      text: "ECONNREFUSED: Unable to connect. Is the computer able to access the url?",
+      isError: true,
+      subtype: "error",
+    });
+  });
+
+  it("retry 事件不产出 result（否则会被当成终态，抢在真正的 error 之前）", () => {
+    expect(ex.parseEvent(errLines[1])).toEqual({ sessionId: "ses_dbaecf759ffexM8zPf87UcG6Jz" });
+  });
+
+  it("配额措辞走同一个 error 事件时命中告警", () => {
+    // 形态按实测事件构造，文案取自 2.4.4 二进制里的错误映射表
+    // （`"Free usage limit reached. Connect a provider or subscribe to OpenCode Go…"`）——
+    // 与 1.x 的 "Free usage limit reached." 只差后半句，`/usage limit/i` 两边都命中。
+    // ❓ 未实测：本地无法按需耗尽免费额度，这里只钉住「文案认得出」，不声称端到端验过。
+    const ev = ex.parseEvent(JSON.stringify({
+      type: "error",
+      sessionID: "ses_quota",
+      error: {
+        type: "provider.response",
+        message: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.",
+      },
+    }));
+    expect(ev?.result?.isError).toBe(true);
+    expect(ev?.quotaWarning?.message).toContain("usage limit reached");
+  });
+
+  it("2.x 的 ERROR 日志行不被当成任务错误（失效而非误伤）", () => {
+    // 真实样本（2026-12-05 那次失败）：连 session 字段都没有，文案在 cause=
+    const real = 'timestamp=2026-12-05T07:21:31.629Z level=ERROR run=abbc9347 '
+      + 'message="Failed to drain Session" cause="AI.Error: ECONNREFUSED"';
+    expect(parseErrorLogLine(real, "ses_dbaecf759ffexM8zPf87UcG6Jz")).toBeNull();
+    // 就算消息模板将来又变回 stream error，2.x 写的是 sessionID= 而不是 session.id=
+    // ⇒ 仍然不命中。这是一条**有意的绊线**：真要支持 2.x 的日志通道，先回来改这里，
+    // 顺手把匹配放宽成「任意 level=ERROR」的话，1.x 那 163 行 `Failed to fetch models.dev`
+    // 会被判成任务失败。
+    const shifted = 'timestamp=2026-12-05T07:21:31.629Z level=ERROR run=x '
+      + 'message="stream error" sessionID=ses_abc error.error="boom"';
+    expect(parseErrorLogLine(shifted, "ses_abc")).toBeNull();
+  });
+});
+
 // ── 外部日志错误（2026-12-02 事故：免费档额度耗尽只在厂商日志里，stdout 一个字没有） ──
 // 这些用例钉住两件事：① 解析不靠措辞，靠「level=ERROR + stream error + session.id」；
 // ② watcher 从文件末尾开始，**不重放**启动前已有的错误行（否则续跑任务会被上一轮的错误杀掉）。
