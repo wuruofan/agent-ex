@@ -14,7 +14,7 @@ import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync, readFileSync, realpathSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import type { AddressInfo } from "node:net";
@@ -1329,4 +1329,51 @@ suite("integration: opencode compat 探测（探能力，不探版本号）", ()
     expect(probeLines(probeLog)).toHaveLength(0);
     expect(events.some((e) => e.event === "spawn")).toBe(false);
   });
+
+  // ── review-5 F2：探测阶段不得解析 {model:zen-free} ──
+  // 一次解析 = 一次模型列表网络往返（上限 5s）；`run --help` 实测不读配置 ⇒ 探测前解析纯属白付。
+  // 观测手段：NODE_OPTIONS --import 只给 **runner 进程** 注入 fetch 计数桩
+  // （spawnDetachedRunner 继承 process.env；agent 的 env 由 buildAgentEnv 重建、不含 NODE_OPTIONS，
+  // 所以计数只反映 runner 自己的解析，不含 agent 侧任何行为）。
+  // 判据「一次任务恰好解析一次」：1 = attempt 前那次（必需）；2 = 有人把解析挪回探测之前（F2 复发）。
+  const ZF_FETCH_STUB = [
+    `import fs from "node:fs";`,
+    `globalThis.fetch = async () => {`,
+    `  try { fs.appendFileSync(process.env.ZF_FETCH_LOG, "1\\n"); } catch {}`,
+    `  return new Response(JSON.stringify({ data: [{ id: "mimo-test-free" }] }), { status: 200 });`,
+    `};`,
+  ].join("\n");
+
+  async function runZenFreeWithCounter(compat: "auto" | "v1") {
+    const log = join(home, "zf-fetch.log");
+    const stub = join(home, "zf-fetch-stub.mjs");
+    writeFileSync(stub, ZF_FETCH_STUB);
+    const prevOptions = process.env.NODE_OPTIONS;
+    const prevLog = process.env.ZF_FETCH_LOG;
+    process.env.NODE_OPTIONS = `${prevOptions ? `${prevOptions} ` : ""}--import ${pathToFileURL(stub).href}`;
+    process.env.ZF_FETCH_LOG = log;
+    try {
+      setupOpencodeHome({
+        helpMode: "v1",
+        compat,
+        profileEnv: { OPENCODE_CONFIG_CONTENT: '{"model":"{model:zen-free}"}' },
+      });
+      const res = await runOpencodeTask();
+      const fetches = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).length : 0;
+      return { ...res, fetches };
+    } finally {
+      if (prevOptions === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = prevOptions;
+      if (prevLog === undefined) delete process.env.ZF_FETCH_LOG; else process.env.ZF_FETCH_LOG = prevLog;
+    }
+  }
+
+  for (const compat of ["v1", "auto"] as const) {
+    it(`compat=${compat} + zen-free profile：探测不为 {model:zen-free} 付网络往返（整任务只解析一次）`, async () => {
+      const { status, events, fetches } = await runZenFreeWithCounter(compat);
+      expect(status).toBe("completed");
+      // 桩真的生效、占位符真的被替换（否则「只解析一次」是空断言）
+      expect(events.find((e) => e.event === "zen_model")).toMatchObject({ model: "opencode/mimo-test-free" });
+      expect(fetches).toBe(1);
+    }, 20_000);
+  }
 });
