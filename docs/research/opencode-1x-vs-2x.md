@@ -138,6 +138,35 @@
 > 解析建议：**字段兼容读取，不要按版本分支**。`input.path ?? input.filePath ?? input.file_path`
 > 的降级顺序对两版都成立，且对未来版本更宽容。
 
+### 4.1 错误通道：2.x 把「只能看日志」变成了「stdout 会说话」（✅ 实测）
+
+这是两版之间**最影响上层设计**的一条，单看事件字段表看不出来：
+
+| | 1.x | 2.x |
+| :-- | :-- | :-- |
+| 额度耗尽 / 请求失败 | stdout **一个字都没有**，只写自己的日志 | ✅ stdout 先连续 `type:"retry"`，最后一条 `type:"error"` |
+| 错误载荷 | —（读日志） | `error.{type,message}`，`type` 如 `provider.transport` |
+| 进程退出码 | 可能挂在请求里不退出 | ✅ 实测 `exit 1` |
+
+实测样本（2026-12-05，2.4.4，把模型指向一个不通的 endpoint）：
+
+```jsonl
+{"type":"step_start","sessionID":"ses_…","part":{…}}
+{"type":"retry","sessionID":"ses_…","attempt":2,"nextRetryAt":…,"error":{"type":"provider.transport","message":"ECONNREFUSED: Unable to connect. …"}}
+…（retry 共 11 次，attempt 2→11）
+{"type":"error","sessionID":"ses_…","error":{"type":"provider.transport","message":"ECONNREFUSED: Unable to connect. …"}}
+```
+
+两条派生事实，集成方都要吃：
+
+1. **2.x 自己有内建退避重试**：11 次 attempt 共耗 **86 s** 才吐终态 error。所以「失败要多快知道」
+   在 2.x 上是 86 s 起，不是立即——超时预算要覆盖它，否则会在 CLI 还在退避时被上层杀掉。
+2. **`retry` 事件必须忽略**。它带 `error` 字段但**不是终态**；把任何带 error 的事件就当失败，
+   会在第 1 次 attempt 就误判。判据只能是 `type === "error"`。
+
+> 结论：**2.x 下不要用日志判断终态**。日志通道在 2.x 上三重不匹配（见 §5），而 stdout 是完整、
+> 结构化、带退出码的。日志只在 1.x 下才是唯一通道。
+
 ## 5. 日志
 
 | 项 | 1.x | 2.x |
@@ -147,10 +176,31 @@
 | 角色字段 | 无 | 新增 `role=cli` / `role=server` |
 | HTTP 观测 | 无 | 新增 `http.span` / `http.method` / `http.url` / `http.status` |
 | 启动行 | 无固定形态 | ✅ **`message="cli starting" version=2.4.4 … args="[…]"`**（2.x 独有，可作为版本指纹） |
-| 终态错误措辞 | `message="stream error"` | 至少出现 `message="Failed to drain Session"`（❓ taxonomy 未采全） |
+| 终态错误措辞 | `message="stream error"` | `message="Failed to drain Session"`（❓ taxonomy 未采全），文案落在 **`cause=`** 而不是 `error.error=` |
+| 终态错误行的 session 字段 | 必有 `session.id=ses_…` | ⚠️ **可能整行都没有 session 字段**（实测 `Failed to drain Session` 那行只有 `run=…`） |
 
-> 结论：任何「按 session 过滤日志」的实现都要同时认 `session.id=` 与 `sessionID=`；
-> 任何「按措辞判断终态」的实现都要准备两套措辞，**且不要把措辞当唯一判据**。
+### 5.1 同一条 2.x 错误行，三重不匹配（✅ 实测）
+
+2026-12-05 一次真实失败，同一行在三个维度上都不符合 1.x 的判据：
+
+```
+timestamp=2026-12-05T07:21:31.629Z level=ERROR run=abbc9347 message="Failed to drain Session"
+  cause="AI.Error: ECONNREFUSED: Unable to connect. …"
+```
+
+| 判据 | 1.x 形态 | 这条 2.x 行 | 命中 |
+| :-- | :-- | :-- | :-- |
+| 消息模板 | `message="stream error"` | `message="Failed to drain Session"` | ❌ |
+| session 过滤 | `session.id=ses_…` | 没有 session 字段 | ❌ |
+| 文案字段 | `error.error=` / `error.error.message=` | `cause=` | ❌ |
+
+> 结论（分版本给，别给一条通用规则）：
+> - **1.x**：日志是唯一通道，必须读；判据按「`level=ERROR` + `message="stream error"` + `session.id` 命中」收窄。
+> - **2.x**：改读 **stdout 的 `type:"error"` 事件**（见 §4.1），**不要**试图兼容它的日志行——
+>   字段和措辞都变了，而且 stdout 已经把话说全了。
+> - 无论哪版，**绝不要**把日志匹配放宽成「任意 `level=ERROR`」：1.x 日志里有大量无害错误
+>   （实测某台机器 163 条 `message="Failed to fetch models.dev"`，全是 `level=ERROR`），
+>   放宽后它们会被当成任务失败。
 
 ## 6. 配置与环境变量
 
@@ -187,14 +237,19 @@
 - [ ] `models` 不带位置参数
 - [ ] 别把「列模型」当只读预检：2.x 会顺带拉起常驻 `serve --service`（✅ 实测），
       别在预检后 kill 它 —— 可能是用户 TUI 正在用的那个
-- [ ] 日志同时认 `session.id=` 与 `sessionID=`
+- [ ] 日志同时认 `session.id=` 与 `sessionID=`（**仅 1.x 需要**；2.x 改读 stdout，见 §4.1）
 - [ ] 错误事件同时认 `error.data.message` 与 `error.message`
+- [ ] **`type:"retry"` 不是终态**：只有 `type:"error"` 才判失败（2.x 内建 11 次退避，共约 86 s）
+- [ ] 2.x 的失败判定不要依赖日志（字段与措辞三重不匹配，见 §5.1）
 - [ ] 不把「stdout 为空」当作唯一存活判据（2.x 有 137 静默死）
 - [ ] 若依赖凭据/权限注入，先确认 2.x 的替代路径（`OPENCODE_AUTH_CONTENT` / `OPENCODE_PERMISSION` 已消失）
 
 ## 9. 未验证清单（别当事实用）
 
-1. 2.x 免费额度耗尽时的日志形态与 taxonomy（只采到 `Failed to drain Session`）。
+1. **2.x 真的把免费额度耗尽**时的端到端形态。已知：错误走 stdout 的 `type:"error"`（✅ 用不通的
+   endpoint 验过同一路径），2.x 二进制里有 `"Free usage limit reached."` 的映射文案（✅ 提取到）。
+   未验证的是：这条配额错误**是否也带 `provider.response` / `statusCode:429`**，以及是否同样先退避
+   11 次。可用 `{env:}` 换成无效 key 或等额度自然耗尽来补测。
 2. 共享 service 是否存在「client env 透传」机制（文档口径：没有）。
 3. 2.x `--standalone` 下 DB 并发写的规模上限（只压到 3 并发）。
 4. 2.x 是否还能关闭插件（`--pure` / `OPENCODE_DISABLE_DEFAULT_PLUGINS` 的替代）。

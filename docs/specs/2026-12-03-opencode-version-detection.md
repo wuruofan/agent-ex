@@ -768,14 +768,19 @@ compat 只解决 argv。**它单独落地会打开一条「半校准」的 2.x �
 1. **2.x 事件解析校准**：存 `tests/fixtures/opencode-events-2.4.4.jsonl` 并把 `2.4.4` 加进
    `OPENCODE_CALIBRATED`（按 `opencode-runtime.ts` 头注释的 bump 三步）。
    否则 doctor 会一直报「未校准」，而用户已经真的在跑 2.x 了。
-2. **配额 / 错误识别复核**：2.x 的错误事件是 `error.{type,message}`、**无 `statusCode`**
-   （impact §1.4）⇒ `isQuotaSignal` 的判据要重新核；识别不到就等于免费档静默挂死重新出现。
-3. **外部日志 watcher 适配 2.x**：2.x 是 `sessionID=` + 新措辞（`Failed to drain Session` 等），
-   现有 `parseErrorLogLine` 只认 `session.id=` + `message="stream error"` ⇒ 2.x 的静默挂死不会被发现，
-   只能等全局超时。
+2. **配额 / 错误识别复核**（✅ 已核，2026-12-05）：2.x 的错误事件确实没有 `statusCode`，
+   但 `isQuotaSignal` 有措辞兜底 `/usage limit/i`，而 2.x 二进制里保留了
+   `"Free usage limit reached."` 的映射文案 ⇒ 措辞判据仍然成立。已加测试钉住。❓ 真配额耗尽未实测。
+3. **~~外部日志 watcher 适配 2.x~~ 已否决**：原判「2.x 静默挂死」不成立——2.x 的失败直接走
+   stdout 的 `type:"error"` 事件（`exit 1`），`parseEvent` 已能识别，watcher 在 2.x 上失效即可。
+   兼容 2.x 的日志行属于重复 stdout 已有的信息，违反减熵。改为「用测试钉住 2.x 错误路径 +
+   钉住 2.x 日志行返回 null（防止有人放宽成任意 `level=ERROR` 而误伤 1.x 的 163 条无害 ERROR）」。
 
 另有两项**未验但会静默影响正确性**，必须在门槛里各跑一次 e2e：
 
-- `--standalone` 下 `--session` 续跑能否读到同一 DB（`needs_input` 续跑的核心路径）。
+- ~~`--standalone` 下 `--session` 续跑能否读到同一 DB~~ ✅ **已验证**（2026-12-04 真机）：
+  round 2 的 argv 含 `--session ses_…`，worker 主动引用了上一轮的问题 ⇒ 上下文真的接上了。
+- 2.x 后台子代理 / Code Mode 是否让 `run` 提前退出（任务可能报 `completed` 而后台还在改文件，
+  `files_changed` 也不全）。
 - 2.x 后台子代理 / Code Mode 是否让 `run` 提前退出（任务可能报 `completed` 而后台还在改文件，
   `files_changed` 也不全）。

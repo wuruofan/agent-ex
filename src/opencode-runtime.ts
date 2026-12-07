@@ -30,8 +30,15 @@ export const OPENCODE_VERSION = "1.19.6";
  *
  * 自举路径恒等于 OPENCODE_VERSION，不需要提示；真正可能不校准的是用户自己装的那个。
  * 必须包含 OPENCODE_VERSION（`tests/bootstrap.test.ts` 钉住），否则会出现「装的 A、判据的 B」。
+ *
+ * ⚠️ **当前没有任何 src 代码消费这个常量**（只有 `tests/bootstrap.test.ts` 断言它含 VERSION）。
+ * 也就是说「doctor 会提示未校准版本」这件事**尚未实现** —— 上面那句描述的是设计意图，不是现状。
+ * 要给 doctor 接线时记得同步这条注释；在那之前别把它当成已有行为。
+ *
+ * 2.4.4 已按 bump 三步校准过（fixture：`tests/fixtures/opencode-events-2.4.4.jsonl`，
+ * 包含 `input.path` 与 `error.{type,message}` 的真实形态），所以它在册。
  */
-export const OPENCODE_CALIBRATED: readonly string[] = ["1.18.33", "1.19.6"];
+export const OPENCODE_CALIBRATED: readonly string[] = ["1.18.33", "1.19.6", "2.4.4"];
 
 /** 自举的安装根目录。与 AGENT_EX_HOME 同生命周期，不写全局环境。 */
 export function opencodeRuntimeDir(home: string = agentExHome()): string {
