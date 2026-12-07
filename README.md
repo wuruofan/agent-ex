@@ -294,7 +294,10 @@ only forwards `run` and does not support `--help`, the probe cannot run and **ev
 you pin `compat` explicitly — that is the one case where the default costs you a working setup. A pinned value is never checked against the
 installed opencode, so know the consequences: `v1` on a 2.x install attaches to the shared
 server (worker env not applied, cancel/timeout cannot kill the task — silent token burn), while
-`v2` on a 1.x install exits 1. `extra_flags` containing `--server` is left alone (`--standalone`
+`v2` on a 1.x install exits 1. On 2.x, failures surface later: the CLI retries internally (11 attempts,
+about 86 s) before printing its terminal `type:"error"` event, and the external-log watcher does not
+apply there — a quota wall that never reaches stdout is only caught by the first-output watchdog or the
+task timeout. `extra_flags` containing `--server` is left alone (`--standalone`
 is never appended, the two are mutually exclusive in 2.x). **Re-running `init` wipes `compat`** —
 set it again afterwards. `agent-ex doctor` checks up front that the probe can run; it never
 infers a version from it.

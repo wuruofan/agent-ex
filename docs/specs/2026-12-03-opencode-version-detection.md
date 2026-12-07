@@ -768,19 +768,30 @@ compat 只解决 argv。**它单独落地会打开一条「半校准」的 2.x �
 1. **2.x 事件解析校准**：存 `tests/fixtures/opencode-events-2.4.4.jsonl` 并把 `2.4.4` 加进
    `OPENCODE_CALIBRATED`（按 `opencode-runtime.ts` 头注释的 bump 三步）。
    否则 doctor 会一直报「未校准」，而用户已经真的在跑 2.x 了。
-2. **配额 / 错误识别复核**（✅ 已核，2026-12-05）：2.x 的错误事件确实没有 `statusCode`，
-   但 `isQuotaSignal` 有措辞兜底 `/usage limit/i`，而 2.x 二进制里保留了
-   `"Free usage limit reached."` 的映射文案 ⇒ 措辞判据仍然成立。已加测试钉住。❓ 真配额耗尽未实测。
-3. **~~外部日志 watcher 适配 2.x~~ 已否决**：原判「2.x 静默挂死」不成立——2.x 的失败直接走
-   stdout 的 `type:"error"` 事件（`exit 1`），`parseEvent` 已能识别，watcher 在 2.x 上失效即可。
-   兼容 2.x 的日志行属于重复 stdout 已有的信息，违反减熵。改为「用测试钉住 2.x 错误路径 +
-   钉住 2.x 日志行返回 null（防止有人放宽成任意 `level=ERROR` 而误伤 1.x 的 163 条无害 ERROR）」。
+2. **配额 / 错误识别复核**（⚠️ 只核了识别层，**真实配额耗尽未实测**，2026-12-05）：2.x 的错误事件确实
+   没有 `statusCode`（样本是 transport 失败与 model 不存在），但 `isQuotaSignal` 有措辞兜底
+   `/usage limit/i`，而 2.x 二进制里保留了 `"Free usage limit reached."` 的映射文案 ⇒ **解析层**的措辞
+   判据成立，已加测试钉住。⚠️ 这是**类推**：只证明了「配额文案出现在 stdout `type:"error"` 时认得出」，
+   不能据此断言真实配额耗尽一定会走这条路（见 §12.1 R1）。
+3. **~~外部日志 watcher 适配 2.x~~ 已否决（范围限定于已采样的失败类型）**：原判「2.x 静默挂死」在
+   transport / model 不存在两类样本上不成立——2.x 的失败直接走 stdout 的 `type:"error"` 事件（`exit 1`），
+   `parseEvent` 已能识别，watcher 在 2.x 上失效即可。兼容 2.x 的日志行属于重复 stdout 已有的信息，
+   违反减熵。改为「用测试钉住 2.x 错误路径 + 钉住 2.x 日志行返回 null（防止有人放宽成任意
+   `level=ERROR` 而误伤 1.x 的 163 条无害 ERROR）」。
 
-另有两项**未验但会静默影响正确性**，必须在门槛里各跑一次 e2e：
+另有一项**已验**、一项**未验**：
 
 - ~~`--standalone` 下 `--session` 续跑能否读到同一 DB~~ ✅ **已验证**（2026-12-04 真机）：
   round 2 的 argv 含 `--session ses_…`，worker 主动引用了上一轮的问题 ⇒ 上下文真的接上了。
 - 2.x 后台子代理 / Code Mode 是否让 `run` 提前退出（任务可能报 `completed` 而后台还在改文件，
-  `files_changed` 也不全）。
-- 2.x 后台子代理 / Code Mode 是否让 `run` 提前退出（任务可能报 `completed` 而后台还在改文件，
-  `files_changed` 也不全）。
+  `files_changed` 也不全）——**未验，且代码侧没有任何缓解**（见 §12.1 R2）。
+
+### 12.1 残留风险（风险清单 / 发版说明里保持「开着」，不要写成已关闭）
+
+| # | 风险 | 现状与缓解 |
+|---|---|---|
+| R1 | **2.x 真实配额耗尽未实测** | 只证明了解析层认得配额文案。若真实配额耗尽不走 stdout error，而 watcher 在 2.x 上又是有意失效的 ⇒ **没有兜底观测面**：首轮无输出退到 600s 首步看门狗，运行中途静默退到全局超时。 |
+| R2 | **2.x 后台子代理 / Code Mode 可能让 `run` 提前退出** | 无代码侧缓解。一旦发生：任务报 `completed` 而后台仍在改文件，`files_changed` 不全——2.x 用户当前最可能踩的静默错误。 |
+| R3 | **2.x 失败时延与重试语义和 1.x 不同** | 2.x 内建 11 次退避 ≈86s 才吐终态 error；`isTransientError` 不含 `ECONNREFUSED` ⇒ 2.x 的 transport 失败不触发 runner 的 3 次重试；配额文案也不在重试列表。结果符合「额度不重试」的意图，但是**巧合而非设计**。 |
+| R4 | **每任务一次探测子进程** | 缓存只在进程内有效，runner 是每任务一进程 ⇒ `auto` 下每任务付一次 `bin run --help`（超时上限 5s）。可接受；wrapper 用户会从「能跑」变成「每任务 failed」，需 `compat=v1`，README 与 §11 已写。 |
+| R5 | **`OPENCODE_CALIBRATED` 含 `2.4.4` 但没有 src 消费点** | `opencode-runtime.ts` 已注明「doctor 提示未校准尚未实现」。它**不是**已有行为，别当成 2.x 已被 doctor 认出来。 |
