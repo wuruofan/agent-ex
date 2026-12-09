@@ -155,8 +155,12 @@ function printStatus(userHome: string, source?: string): number {
                 ansi.yellow(`[broken link -> ${c.target}]`)
               : `[link -> ${c.target}]`;
   let extra = "";
-  if (c.updateAvailable) extra = ansi.yellow(`  UPDATE AVAILABLE (${c.marker?.version} -> ${st.bundled.version})`);
-  else if (c.state === "managed-copy") extra = ansi.dim("  up-to-date");
+  if (c.updateAvailable) {
+    // 同版本号但内容不同 ⇒ 写 `0.7.0 -> 0.7.0` 读起来像 bug，直说内容变了。
+    extra = c.marker?.version === st.bundled.version
+      ? ansi.yellow(`  UPDATE AVAILABLE (v${st.bundled.version}, content changed — reinstall)`)
+      : ansi.yellow(`  UPDATE AVAILABLE (${c.marker?.version} -> ${st.bundled.version})`);
+  } else if (c.state === "managed-copy") extra = ansi.dim("  up-to-date");
   if (c.modified) extra += ansi.yellow("  LOCAL MODIFICATIONS");
   console.log(`  canonical ${c.path}  ${label}${extra}`);
 

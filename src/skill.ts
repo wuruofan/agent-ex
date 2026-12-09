@@ -412,8 +412,16 @@ export interface CanonicalInfo {
   marker?: SkillMarker;
   /** 当前内容 hash。 */
   sha?: string;
-  /** managed-copy 且 marker.version != 当前包版本 ⇒ 有新版本可更新。 */
+  /** managed-copy 且（marker.version != 当前包版本 **或** 内容与 bundled 不同）⇒ 有新版本可更新。 */
   updateAvailable?: boolean;
+  /**
+   * managed-copy 且 marker.sha != 当前 bundled 的内容 hash ⇒ **同版本号下内容变了**。
+   *
+   * 独立于 `updateAvailable` 存在，是因为两者成因不同、文案也不同：版本号变了是正常发版，
+   * 版本号没变而内容变了意味着打包/发布流程出错（或用户在本机覆盖装过）。
+   * 只比版本号会让后一种情形**静默漏掉**——install 走 skip、doctor 报 up to date。
+   */
+  contentDiffers?: boolean;
   /** managed-copy 但当前 hash != marker.sha ⇒ 用户手改过。 */
   modified?: boolean;
   /** 是软链、但**指向的目标已经不存在** ⇒ 断链（读不到内容）。 */
@@ -593,18 +601,22 @@ export function inspectCanonical(canonical: string, source: string): CanonicalIn
 
   const sha = hashDir(canonical) ?? undefined;
   const marker = readMarker(canonical);
+  // ⚠️ 算在 marker 分支**之前**：下面要用它判断「版本号没变但内容变了」。
+  // 代价是一次多余的目录 hash（skill 目录只有 SKILL.md + references，可忽略）。
+  const bundledSha = hashDir(source);
   if (marker) {
+    const contentDiffers = bundledSha != null && marker.sha !== bundledSha;
     return {
       path: canonical,
       state: "managed-copy",
       marker,
       sha,
-      updateAvailable: marker.version !== currentVersion(),
+      updateAvailable: marker.version !== currentVersion() || contentDiffers,
+      contentDiffers,
       modified: sha !== undefined && marker.sha !== sha,
     };
   }
 
-  const bundledSha = hashDir(source);
   if (sha && bundledSha && sha === bundledSha) {
     // 内容与 bundled 一致 ⇒ 这是别人（多半是 npx skills）装的同一份内容 ⇒ 认领
     return { path: canonical, state: "adoptable", sha };
@@ -725,11 +737,17 @@ export function collectSkillIssues(opts: { userHome: string; source?: string }):
       break;
     case "managed-copy":
       if (c.updateAvailable) {
+        // 同版本号 + 内容不同 ⇒ 打包/发布流程出错（或用户在本机覆盖装过），不是「该升级了」。
+        const sameVersion = c.marker?.version === st.bundled.version;
         issues.push({
           code: "skill.outdated",
           severity: "warn",
-          title: "Installed dispatch skill is older than the bundled one",
-          detail: `Installed v${c.marker?.version} at ${c.path}; this package ships v${st.bundled.version}. The skill documents version-gated behaviour, so a stale copy can describe features this build does not have.`,
+          title: sameVersion
+            ? "Installed dispatch skill does not match the bundled content"
+            : "Installed dispatch skill is older than the bundled one",
+          detail: sameVersion
+            ? `Installed copy at ${c.path} is stamped v${st.bundled.version} — the same version this package ships — but its content differs from the bundled skill. The package was likely rebuilt without a version bump. What the agent reads and what this build implements can disagree.`
+            : `Installed v${c.marker?.version} at ${c.path}; this package ships v${st.bundled.version}. The skill documents version-gated behaviour, so a stale copy can describe features this build does not have.`,
           fix: "agent-ex skill install",
         });
       } else {
@@ -1204,19 +1222,22 @@ export async function installSkill(opts: InstallOptions): Promise<SkillActionRes
         break;
       }
       if (info.updateAvailable || info.modified) {
-        // 版本落后 ⇒ 问"是否更新"；版本一致但被手改 ⇒ 也得问，否则用户的修改会被静默忽略。
-        const question = info.updateAvailable
-          ? `Installed copy is v${info.marker?.version}; this package ships v${version}. Update?` +
-            (info.modified ? " It has local modifications — updating will overwrite them." : "")
-          : `The installed copy (v${info.marker?.version}) has local modifications. ` +
-            `Replace it with the bundled v${version}?`;
+        // 三种成因分别问，别让「同版本号」的问句读起来像自相矛盾：
+        //   ① 版本落后（正常发版）② 版本相同但内容不同（打包/发布出错）③ 用户手改过
+        const sameVersion = info.marker?.version === version;
+        const question = (sameVersion
+          ? info.contentDiffers
+            ? `Installed copy is stamped v${version} but its content differs from the one this package ships. Replace it?`
+            : `The installed copy (v${version}) has local modifications. Replace it with the bundled one?`
+          : `Installed copy is v${info.marker?.version}; this package ships v${version}. Update?`) +
+          (info.modified ? " It has local modifications — replacing it will overwrite them." : "");
         const go = await confirm(question, !info.modified);
         if (go) {
           if (!attempt(`install ${canonical}`, doCopy)) break;
           lines.push(
-            info.updateAvailable
-              ? `updated  ${canonical} (v${info.marker?.version} -> v${version})`
-              : `restored ${canonical} (replaced the modified copy with v${version})`,
+            sameVersion
+              ? `refreshed ${canonical} (v${version}, content replaced)`
+              : `updated  ${canonical} (v${info.marker?.version} -> v${version})`,
           );
         } else {
           lines.push(`skip     ${canonical} (kept v${info.marker?.version})`);

@@ -11,10 +11,11 @@
 import { describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, symlinkSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MARKER_FILE, SKILL_NAME, currentVersion, hashDir } from "../src/skill.js";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -123,6 +124,32 @@ describe("agent-ex skill（CLI 路径）", () => {
       expect(existsSync(join(r.home, ".agents"))).toBe(false);
     } finally {
       rmSync(r.home, { recursive: true, force: true });
+    }
+  });
+
+  it("status：版本号相同但内容不同 ⇒ 报 UPDATE AVAILABLE，不是 up-to-date", async () => {
+    // 包被重打过却没 bump version 时，只比版本号会显示 up-to-date，
+    // 而副本里的 SKILL.md 已经不是这一版包该有的内容。
+    const home = mkdtempSync(join(tmpdir(), "aex-skill-drift-"));
+    try {
+      const inst = await runSkillCli(["skill", "install", "--yes"], { home });
+      expect(inst.code).toBe(0);
+      const canonical = join(home, ".agents", "skills", SKILL_NAME);
+      writeFileSync(join(canonical, "SKILL.md"), "stale but not hand-edited\n");
+      writeFileSync(
+        join(canonical, MARKER_FILE),
+        JSON.stringify({
+          skill: SKILL_NAME,
+          version: currentVersion(),
+          sha: hashDir(canonical) ?? "",
+          source: "",
+        }),
+      );
+      const st = await runSkillCli(["skill", "status"], { home });
+      expect(st.out).toContain("content changed");
+      expect(st.out).not.toContain("up-to-date");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

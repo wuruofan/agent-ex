@@ -176,16 +176,54 @@ describe("inspectCanonical —— 六态", () => {
     expect(info.modified).toBe(false);
   });
 
-  it("managed-copy 且被手改 ⇒ modified", () => {
+  it("managed-copy 且被手改 ⇒ modified（版本与内容都没变，只改本地副本）", () => {
     mkdirSync(canonical(), { recursive: true });
     writeFileSync(join(canonical(), "SKILL.md"), "x\n");
     writeMarker(canonical(), {
       skill: "agent-ex-dispatch",
       version: currentVersion(),
-      sha: "deadbeef0000",
+      sha: hashDir(source)!, // marker 记的是**安装时**的源内容 ⇒ 与当前 bundled 一致
       source,
     });
-    expect(inspectCanonical(canonical(), source).modified).toBe(true);
+    const info = inspectCanonical(canonical(), source);
+    expect(info.modified).toBe(true);
+    expect(info.contentDiffers).toBe(false);
+    expect(info.updateAvailable).toBe(false);
+  });
+
+  it("managed-copy（版本号相同但内容不同 ⇒ 仍要报可更新）", () => {
+    // 场景：包被重打过却没 bump version（或本机覆盖装过旧内容）。
+    // 副本自身没被手改，marker 忠实记录了「装的是旧内容」⇒ 只比版本号会得到 up to date，
+    // install 走 skip、doctor 报 ok —— 用户永远升不上去。
+    mkdirSync(canonical(), { recursive: true });
+    writeFileSync(join(canonical(), "SKILL.md"), "stale content\n");
+    writeMarker(canonical(), {
+      skill: "agent-ex-dispatch",
+      version: currentVersion(),
+      sha: hashDir(canonical())!,
+      source,
+    });
+    const info = inspectCanonical(canonical(), source);
+    expect(info.contentDiffers).toBe(true);
+    expect(info.updateAvailable).toBe(true);
+    expect(info.modified).toBe(false); // 不是用户改的，是这份副本本身旧
+  });
+
+  it("managed-copy（版本与内容都一致 ⇒ 不报更新）", () => {
+    const canonicalDir = canonical();
+    mkdirSync(join(canonicalDir, "references"), { recursive: true });
+    writeFileSync(join(canonicalDir, "SKILL.md"), readFileSync(join(source, "SKILL.md")));
+    writeFileSync(join(canonicalDir, "references/x.md"), readFileSync(join(source, "references/x.md")));
+    writeMarker(canonicalDir, {
+      skill: "agent-ex-dispatch",
+      version: currentVersion(),
+      sha: hashDir(source)!,
+      source,
+    });
+    const info = inspectCanonical(canonicalDir, source);
+    expect(info.contentDiffers).toBe(false);
+    expect(info.updateAvailable).toBe(false);
+    expect(info.modified).toBe(false);
   });
 
   it("adoptable（无 marker 但内容与 bundled 相同）", () => {
@@ -1104,5 +1142,24 @@ describe("status / doctor 的 skill 段", () => {
     const issues = collectSkillIssues({ userHome, source });
     const out = issues.find((i) => i.code === "skill.outdated");
     expect(out?.severity).toBe("warn");
+  });
+
+  it("版本号相同但内容不同 ⇒ 仍然 warn（不能报 up to date）", async () => {
+    // 只比版本号时这里会得到 severity "ok" + "installed and up to date"，
+    // 而副本里的 SKILL.md 已经不是这一版包该有的内容。
+    await installSkill({ userHome, source, confirm: async () => true });
+    const canonicalDir = canonicalPath(userHome);
+    writeFileSync(join(canonicalDir, "SKILL.md"), "stale but not hand-edited\n");
+    writeMarker(canonicalDir, {
+      skill: "agent-ex-dispatch",
+      version: currentVersion(),
+      sha: hashDir(canonicalDir)!, // marker 忠实记录「装的就是这份旧内容」
+      source,
+    });
+    const issues = collectSkillIssues({ userHome, source });
+    const out = issues.find((i) => i.code === "skill.outdated");
+    expect(out?.severity).toBe("warn");
+    expect(out?.title).toContain("does not match the bundled content");
+    expect(out?.fix).toBe("agent-ex skill install");
   });
 });
