@@ -800,6 +800,9 @@ export async function doctor(opts: { home?: string; userHome?: string; send?: bo
       const timeoutMs = compat.probeTimeoutMs(process.env);
       // 探测必须用**worker 的环境**（runner 就是这么探的）：PATH 由 buildAgentEnv 自建、不继承 shell ⇒
       // 用 process.env 探可能与 runner 探到不同的东西（裸命令名 bin 解析到不同二进制）。
+      // cwd 不传（doctor 没有任务上下文，只能在自身 cwd 下 spawn）：`run --help` 实测不读项目配置
+      // ⇒ help 文本与 cwd 无关；相对 bin 又只在「按 server cwd 能解析」时才过得了 config 校验
+      //（spec §4.3）⇒ 这里缺 cwd 不构成新的误判面。
       //
       // profile 也要选**任务实际会用的那个**：runner 按 `task.profile` 构造 env，而任务缺省用
       // `defaults.profile`。所以优先取默认档，只有它不是 opencode 时才退回第一个 opencode profile。

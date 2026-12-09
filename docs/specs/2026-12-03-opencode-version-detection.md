@@ -763,7 +763,8 @@ const standalone = compat === "v2" ? true : compat === "v1" ? false : probed ===
 ## 12. 上线门槛（compat 落地 / 自举切 2.x 之前必须跑通）
 
 compat 只解决 argv。**它单独落地会打开一条「半校准」的 2.x 路径**：任务能跑，但观测面还没跟上。
-下面三条是门槛，缺一条就不要把 2.x 变成默认路径（自举 bump 属 Phase 2，见 impact 文档）：
+下面三条是当初列的门槛，现状各不相同（1 已完成 / 2 只到解析层 / 3 已否决）⇒ **切默认路径（自举
+bump，Phase 2）前必须先补的是 §12.1 的 R1 与 R2 的实证，而不是 watcher 适配**：
 
 1. **2.x 事件解析校准**：存 `tests/fixtures/opencode-events-2.4.4.jsonl` 并把 `2.4.4` 加进
    `OPENCODE_CALIBRATED`（按 `opencode-runtime.ts` 头注释的 bump 三步）。

@@ -184,6 +184,11 @@ agent-ex config set executors.opencode.compat v1
   （`v1` 下必须剔除，否则 1.x 必然 exit 1）。
 - **重跑 `agent-ex init` 会清掉 `compat`**（init 是全量覆盖式），需要重新 `config set`。
 
+**2.x 的失败可见性和 1.x 不同**（已知残留风险，不是已经解决的）：2.x 内建退避（11 次、约 86 秒）
+之后才吐出终态的 `type:"error"`，所以「失败多久可见」在 2.x 上是 86 秒起；外部日志错误通道在 2.x 上
+**有意不适配**（已采样的失败都走 stdout），因此若某类失败（例如真实配额耗尽）不写 stdout，就只能靠
+600 秒首步看门狗或任务超时兜底。
+
 `agent-ex doctor` 会前置检查「探测能不能跑」：bin 不响应 `run --help` 时报 error
 （任务会全部失败 + 逃生口令）；探测正常时**不推断版本**（只说探测可用）。
 

@@ -129,6 +129,10 @@ const defaultProbeRun: ProbeRun = (bin, args, opts) =>
  * 缓存键：尽量用 realpath（不同软链指向同一二进制时不重复探测）；
  * 解析不到（裸命令名 / 不存在的路径）就用 `cwd::bin` 原样做键 —— 探测本身是同构 spawn，
  * 预解析失败不该被当成「探测失败」。
+ *
+ * 键**不含 env**：同一个 bin 在不同 profile env 下理论上可能给不同的 help（wrapper），
+ * 但生产上 runner 是每任务一进程、doctor 只探一个 bin ⇒ 缓存天然按任务隔离，不会跨任务生效。
+ * 若将来出现「长驻进程里用不同 env 反复探同一个 bin」的消费者，必须把 env 纳入键。
  */
 function cacheKeyFor(bin: string, cwd?: string): string {
   const candidate = bin.includes("/") && !isAbsolute(bin) ? resolvePath(cwd ?? process.cwd(), bin) : bin;
