@@ -101,6 +101,26 @@ npx -y agent-ex-mcp@latest init --yes --download-opencode  # downloads opencode 
 > which node        # e.g. /Users/<you>/.nvm/versions/node/v24.18.0/bin/node
 > ```
 
+**Codex (ChatGPT desktop app / `codex` CLI) takes TOML, not JSON**, so the snippet above does not
+apply as-is:
+
+```bash
+codex mcp add agent-ex --env AGENT_EX_HOME=/abs/path/to/agent-ex-home \
+  -- /abs/path/to/node /abs/path/to/node_modules/agent-ex-mcp/dist/server.js
+```
+
+Then put one line in the `[mcp_servers.agent-ex]` table of `~/.codex/config.toml` — without it
+**every single MCP call stops for an allow prompt**:
+
+```toml
+default_tools_approval_mode = "approve"
+```
+
+Values are `auto` (default), `prompt`, `writes` (ask only for tools the server marks read-only) and
+`approve`. agent-ex marks no tool read-only, so `writes` behaves like `prompt`. `codex exec` has no
+TTY to show the prompt at all and fails with `interactive approval is unavailable in exec mode` —
+same fix, or `--approve-for-me` for a one-off run.
+
 After that, just say "dispatch X to a background worker" in your conversation. When the task
 reaches a terminal state you get a Feishu notification (if you configured a webhook).
 
