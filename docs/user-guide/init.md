@@ -52,6 +52,9 @@ npx -y agent-ex-mcp@latest init
 - 打印收尾指引：`AGENT_EX_HOME` 怎么设、**可直接粘贴的 MCP 注册片段（绝对路径）**、
   dispatch skill 的安装命令（`agent-ex skill install`）、
   **以及怎么打开真实通知**（`config set notify.dry_run false` + `doctor --send`）。
+  本机存在 `~/.codex`（或 `CODEX_HOME`）时，**额外打印一份 TOML 片段** —— Codex
+  读 `config.toml`，JSON 那段拷过去不认；片段里自带 `default_tools_approval_mode = "approve"`，
+  少了它 Codex 每次工具调用都会停下来问 allow。
 
 ## 3. 已有 `config.json` 时 `init` 的行为
 

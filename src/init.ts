@@ -340,6 +340,47 @@ export function mcpServerSnippet(serverEntry: string, home?: string): string {
   return JSON.stringify({ mcpServers: { [BRAND]: entry } }, null, 2);
 }
 
+/** TOML 基本字符串：反斜杠与双引号必须转义（Windows 路径会踩到）。 */
+function tomlString(s: string): string {
+  return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * Codex（ChatGPT 桌面 app / `codex` CLI）的等价片段 —— 它读 TOML，不吃 JSON，
+ * 上面那份 `mcpServers` 直接拷过去是不认的。
+ *
+ * `default_tools_approval_mode = "approve"` 是刻意写进默认片段的：不加的话
+ * **每次 MCP 工具调用都会停一次 allow 询问**；`codex exec` 下更糟 —— 非交互模式弹不出
+ * 询问框，调用直接报 `interactive approval is unavailable in exec mode`。
+ * 取值 auto(默认)/prompt/writes/approve，其中 `writes` 只对「服务端标了只读」的工具放行，
+ * 而 agent-ex 一个只读标记都没打 ⇒ 在这里等同 `prompt`。
+ */
+export function codexMcpServerSnippet(serverEntry: string, home?: string): string {
+  const out = [
+    `[mcp_servers.${BRAND}]`,
+    `command = ${tomlString(nodeExecPath())}`,
+    `args = [${tomlString(serverEntry)}]`,
+    `default_tools_approval_mode = "approve"`,
+  ];
+  const h = home ?? agentExHome();
+  if (h !== join(homedir(), HOME_DIR_NAME)) {
+    out.push("", `[mcp_servers.${BRAND}.env]`, `AGENT_EX_HOME = ${tomlString(h)}`);
+  }
+  return out.join("\n");
+}
+
+/**
+ * 本机是否装了 Codex —— 决定要不要打印那份 TOML（没装的人不该看到噪音）。
+ *
+ * 判据刻意是**配置目录/文件是否存在**，不是 PATH 上有没有 `codex`：ChatGPT 桌面 app
+ * 自带的 CLI 并不在 PATH 上（2026-12-09 实测它在 app bundle 里），但 `~/.codex/config.toml`
+ * 是 CLI 与桌面 app 共用的一份。`CODEX_HOME` 优先，与 codex 自身的解析顺序一致。
+ */
+export function codexConfigPresent(): boolean {
+  const dir = process.env.CODEX_HOME?.trim() || join(homedir(), ".codex");
+  return existsSync(join(dir, "config.toml")) || existsSync(dir);
+}
+
 /**
  * init 结束后打印"下一步"，含飞书通知的自检提示。
  *
@@ -350,8 +391,11 @@ export function mcpServerSnippet(serverEntry: string, home?: string): string {
  * ⚠️ `AGENT_EX_HOME` 的 export **只在非默认路径时保留**：MCP 片段里的 `env` 只影响
  * MCP client 拉起的 server 进程；用户随后手敲的 `agent-ex config set …` / `doctor --send`
  * 仍在没有该变量的 shell 里 ⇒ 会读写默认 `~/.agent-ex`。删掉这一步 = "静默打错目录"。
+ *
+ * `opts.codex` 由调用方（探测到本机装了 Codex）传入，而不是在这里读文件系统：
+ * 这个函数是纯的，输出可被测试钉住；探测放在 `codexConfigPresent()` 里单独测。
  */
-export function nextSteps(home: string, serverEntry: string): string {
+export function nextSteps(home: string, serverEntry: string, opts: { codex?: boolean } = {}): string {
   const customHome = home !== join(homedir(), HOME_DIR_NAME);
   const out: string[] = [];
   if (customHome) {
@@ -368,6 +412,15 @@ export function nextSteps(home: string, serverEntry: string): string {
     "   WorkBuddy: ~/.workbuddy/mcp.json):",
     indentBlock(mcpServerSnippet(serverEntry, home)),
     "   Use absolute paths — MCP clients don't inherit your shell PATH.",
+  );
+  if (opts.codex) {
+    out.push(
+      "   Codex (ChatGPT app / `codex` CLI, ~/.codex/config.toml) reads TOML instead:",
+      indentBlock(codexMcpServerSnippet(serverEntry, home)),
+      "   Keep default_tools_approval_mode, or every Codex tool call stops for approval.",
+    );
+  }
+  out.push(
     "",
     "2) Install the dispatch skill (recommended):",
     "     agent-ex skill install",
@@ -731,7 +784,7 @@ export async function runInit(input: NodeJS.ReadableStream = process.stdin, opts
       console.log(`\n${ansi.yellow(MARK.warn)} ${tokenKey} not set — add it to ${join(home, ".env")} (or export it) before running the server, otherwise tasks will fail.`);
     }
 
-    console.log(nextSteps(home, resolveServerEntry()));
+    console.log(nextSteps(home, resolveServerEntry(), { codex: codexConfigPresent() }));
   } finally {
     rl?.close();
   }

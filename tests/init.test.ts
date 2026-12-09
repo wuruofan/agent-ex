@@ -7,6 +7,8 @@ import { PassThrough } from "node:stream";
 import {
   apiKeyVarFor,
   buildConfig,
+  codexConfigPresent,
+  codexMcpServerSnippet,
   DEFAULT_CLAUDE_ENV,
   DEFAULT_EXTRA_FLAGS,
   detectAgentClis,
@@ -419,6 +421,59 @@ describe("MCP 配置片段（2026-10-10 实测：必须绝对路径）", () => {
   });
 });
 
+describe("Codex 片段：TOML，不是 JSON", () => {
+  const custom = "/home/u/.agent-ex";
+  const dflt = join(homedir(), ".agent-ex");
+
+  it("是 TOML 表，不是 mcpServers JSON —— Codex 只读 config.toml", () => {
+    const s = codexMcpServerSnippet("/x/dist/server.js", dflt);
+    expect(s).toContain("[mcp_servers.agent-ex]");
+    expect(s).not.toContain("mcpServers");
+    expect(() => JSON.parse(s)).toThrow();
+  });
+
+  it("默认就带 approval 模式 —— 少这一行 Codex 每次调用都停下来问 allow", () => {
+    expect(codexMcpServerSnippet("/x/dist/server.js", dflt)).toContain(
+      'default_tools_approval_mode = "approve"',
+    );
+  });
+
+  it("command / args 与 JSON 片段同源（绝对路径，不靠 PATH）", () => {
+    const s = codexMcpServerSnippet("/x/dist/server.js", dflt);
+    expect(s).toContain(`command = "${nodeExecPath()}"`);
+    expect(s).toContain('args = ["/x/dist/server.js"]');
+  });
+
+  it("非默认数据目录才写 [.env] 表（默认目录不加噪音）", () => {
+    expect(codexMcpServerSnippet("/x/dist/server.js", custom)).toContain(
+      '[mcp_servers.agent-ex.env]\nAGENT_EX_HOME = "/home/u/.agent-ex"',
+    );
+    expect(codexMcpServerSnippet("/x/dist/server.js", dflt)).not.toContain(".env]");
+  });
+
+  it("路径里的反斜杠和引号被转义（Windows 路径不能把 TOML 写坏）", () => {
+    const s = codexMcpServerSnippet('C:\\tmp\\a "b".js', custom);
+    expect(s).toContain('args = ["C:\\\\tmp\\\\a \\"b\\".js"]');
+  });
+});
+
+describe("探测本机是否装了 Codex", () => {
+  it("CODEX_HOME 指向存在的目录 ⇒ true；指向不存在的路径 ⇒ false", () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-home-"));
+    const prev = process.env.CODEX_HOME;
+    try {
+      process.env.CODEX_HOME = dir;
+      expect(codexConfigPresent()).toBe(true);
+      process.env.CODEX_HOME = join(dir, "nope");
+      expect(codexConfigPresent()).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = prev;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("nextSteps 收尾指引", () => {
   const text = nextSteps("/home/u/.agent-ex", "/abs/dist/server.js");
   const defaultText = nextSteps(join(homedir(), ".agent-ex"), "/abs/dist/server.js");
@@ -450,5 +505,13 @@ describe("nextSteps 收尾指引", () => {
   it("行数不超阈值（防回潮；实测 默认 24 / 非默认 30）", () => {
     expect(defaultText.split("\n").length).toBeLessThanOrEqual(26);
     expect(text.split("\n").length).toBeLessThanOrEqual(32);
+  });
+
+  it("探测到 Codex 才追加 TOML 片段（默认输出不受影响）", () => {
+    const withCodex = nextSteps(join(homedir(), ".agent-ex"), "/abs/dist/server.js", { codex: true });
+    expect(withCodex).toContain("[mcp_servers.agent-ex]");
+    expect(withCodex).toContain('default_tools_approval_mode = "approve"');
+    expect(withCodex.split("\n").length).toBeLessThanOrEqual(33);
+    expect(defaultText).not.toContain("[mcp_servers.agent-ex]");
   });
 });
