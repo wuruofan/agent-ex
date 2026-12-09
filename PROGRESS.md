@@ -9,4 +9,4 @@
 - [2026-12-09] 0.8.0 发版 — 18 个提交（2.x 兼容 / 日志 watcher / skill 过期检测），788 tests 全绿；版本号与 CHANGELOG 未写. Done when: `npm view agent-ex-mcp version` 报 0.8.0
 
 ## Paused
-- [2026-12-09] 2.x 两项取证缺口（真实配额耗尽 R1 / 脚本超时转后台 R2①）— 不可按需制造，代码侧无缓解. Restart: docs/specs/2026-12-03-opencode-version-detection.md
+- [2026-12-09] 2.x 剩余取证缺口：真实配额耗尽（R1）、`execute` 脚本级超时转后台 — 不可按需制造 / 需构造更长任务. Restart: docs/specs/2026-12-03-opencode-version-detection.md

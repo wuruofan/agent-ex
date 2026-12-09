@@ -194,8 +194,8 @@ and HTTP requests, and compose their results.」几条硬约束也写在描述�
 - 「All other external access goes through `tools`」——除 `fetch` 与（可选）`Bun` 之外，一切都要经
   `tools.<ns>.<tool>()`；
 - 「Scripts still running after their timeout **move to the background and keep running**. Background
-  scripts return a job ID immediately」⇒ **这是「`run` 已退出而工作仍在继续」的机制来源**——
-  不必等后台子代理，Code Mode 自己就能在 `run` 之外留下活进程。
+  scripts return a job ID immediately」⇒ 描述意义上的「活过工具调用」确实存在（`shell` 实测到了，
+  见 §4.3）；但**不等于「`run` 提前退出」**——实测 `run` 会发 `background_wait` 等后台命令做完。
 
 **1.x 到底有没有？** 二进制里**有** CodeModeTool 模块（能提到 `tools.$codemode.search`、
 `Tool namespace '…' is reserved for CodeMode discovery tools`），但**没有注册 `execute` 工具**：
@@ -247,6 +247,75 @@ tools.opencode.{list_mcp_events,list_mcp_resources,models,read_mcp_resource,
    这层不受影响，需要单独考虑。
 4. 目录里出现 `generate_image` / `automation.*` 这类**用户全局 MCP 工具**⇒ 与「私有 server 继承 HOME
    与全局插件」同源：agent 的 hermetic env 不覆盖 Code Mode 目录。
+
+### 4.3 工具超时：`execute` 抛异常、`shell` 转后台，而 `run` 会**等**它（✅ 实测 2026-12-09）
+
+两个工具到点后做的事完全不同，实测环境同附录 A（`run --standalone --auto`）：
+
+| 工具 | 超时 | 到点发生什么 | 事件侧表现 |
+| :-- | :-- | :-- | :-- |
+| `execute` 里的 `fetch` | **30 s** | 抛 `The operation timed out.` 进脚本；脚本能 catch，然后正常 `return` | `output` 是脚本返回值；`metadata.toolCalls[0] = {tool:"fetch",status:"error"}`；**没有任何 job ID** |
+| `shell` | **120 s** | 命令**转后台**，返回 `Command moved to the background (shell ID: sh_…). PID: … Output is streaming to: …/shell/…/sh_….out` | 新事件 `{"type":"background_wait"}`；`run` **不退出**，等命令做完再开新 step |
+
+实测时间轴（`task_mxfrb1zw_b42d60`，命令是 `sleep 200; echo LATE2 > late2.txt`）：
+
+```
+06:38:09  step_start
+06:40:09  tool_use shell      ← 120.1 s 后返回 "moved to the background, PID 37977"
+06:40:14  background_wait     ← run 挂在这里，stdout 静默（这一条就是全部输出）
+06:41:29  （命令醒来，late2.txt 落盘）
+06:41:31  step_start          ← 被唤醒，继续同一个 session
+06:41:32  text + step_finish
+```
+
+本轮墙钟 **203 s**，任务 `completed`，结束后 0 残留进程、文件不再变化。
+
+三个结论：
+
+1. **「`run` 提前退出、后台继续改文件」在 `shell` 路径上不成立**——是反过来的：`run` 阻塞在
+   `background_wait` 等它做完。所以「假 `completed` + `files_changed` 不全」在这条路径上没有发生。
+2. **代价换到了另一边**：后台命令**静默延长本轮墙钟**（120 s 的命令 ⇒ 本轮 203 s），而
+   `background_wait` 期间 stdout 只有那一条事件、零输出。命令时长逼近 `timeout_sec` 时会撞本轮超时
+   ⇒ `killTree` 连后台命令一起杀掉 ⇒ 任务失败且文件半改（连坐一节见 §4.4）。
+3. `execute` 那 30 s 是**单次操作**（`fetch`）的超时，不是脚本级超时；工具描述里那句「script 超时转后台」
+   在这次实验里**没走到**（`fetch` 先超时，脚本拿到异常后自己 return 了）。
+
+### 4.4 取消/超时能不能连坐后台命令？（cancel 路径 ✅ 实测 2026-12-09）
+
+§4.3 留下的「后台命令会不会在任务结束后继续改文件」有两面：正常收尾（已验，无残留）和
+**被 cancel / 超时打断**。后者才是真风险——任务报 `cancelled`，后台 `sleep` 却还活着，几十秒后
+继续写文件，`files_changed` 与磁盘就说了两套话。
+
+实验 5（`task_mxfrk3ff_d54918`）：`shell` 跑 `sleep 240; echo LATE3 > /tmp/oc2-cancel/late3.txt`，
+在 `background_wait`（run 正挂着等）阶段调 `agent_ex_cancel`：
+
+```
+06:45:09  step_start（sleep 开始）
+06:47:09  tool_use      ← 120 s 到点，转后台，PID 43603
+06:47:16  background_wait
+06:47:38  agent_ex_cancel → 任务 cancelled（本轮 148 s）
+06:49:09  （命令若活着，此刻该写出 late3.txt）→ 没有
+06:51:02  再确认一次 → 仍然没有
+```
+
+三条独立证据都指向「连坐成功」：
+
+- **文件缺席**：`late3.txt` 到 06:51 都不存在，而同样的写法在 §4.3 里成功落过盘（`late2.txt`）。
+- **opencode 自己的收尾报告**（runner 日志的 `stderr` 事件）：
+  `received SIGTERM again during shutdown; exiting. Still pending: 147.5s child 43571 running: …/opencode.exe serve --stdio --port 0`
+  ⇒ 第一次 SIGTERM 并没清干净（私有 server 还挂着），是 `killTree` 3 s 后那次 SIGKILL 收的尾。
+- **shell 输出文件 0 字节**（`~/.local/share/opencode/shell/<hash>/sh_….out`）：命令在产出任何输出前
+  就被杀掉了。
+
+边界要说清楚：
+
+- **cancel 路径已验证**：`killTree` 的 ppid 快照能打到 `opencode.exe serve` 以及它下面的后台 shell
+  —— 后台命令**没有**另开 session / 进程组逃逸。
+- **timeout 路径是推断**：它走 `killTree(child.pid)`（同一套子树逻辑，`src/runner.ts:509`），
+  但没有单独跑「命令时长 > `timeout_sec`、自然撞超时」的样本；本次为省时间用 cancel 等价验证。
+- **本沙箱里 `ps` 直接 EPERM**（`operation not permitted: ps`），进程存活只能间接判。所以上面用的是
+  「文件缺席 + opencode 自己的 shutdown 报告 + 输出文件大小」三条，而不是「`ps` 没输出 ⇒ 没进程」
+  这种会假通过的判据。
 
 ## 5. 日志
 
@@ -306,8 +375,8 @@ timestamp=2026-12-05T07:21:31.629Z level=ERROR run=abbc9347 message="Failed to d
 - **指令发现**：2.x 按目录逐级发现 `AGENTS.md`，`CLAUDE.md` 回退也按目录；1.x 是全局首个命中 📄。
 - **后台子代理 / Code Mode**：2.x 子代理默认后台执行、MCP 默认走 Code Mode 📄 ⇒ 可能改变
   「`run` 何时退出」与「`tool_use` 是否逐个出现」。已实测的落点：`execute` 工具真的会出现、
-  内部调用可在 `toolCalls` 里看到（见 §4.2）；但「后台脚本在 `run` 退出后继续写」仍无复现样本
-  （机制见 §4.2 的二进制描述）。
+  内部调用可在 `toolCalls` 里看到（§4.2）；`shell` 超 120 s 会转后台，但 `run` 用 `background_wait`
+  等它做完（§4.3）⇒ **不提前退出**，代价是墙钟被悄悄拉长；被打断时后台命令确实被连坐杀掉（§4.4）。
 - **配置归一化**：V1 配置里的 `small_model` 映射到 title agent 📄。
 
 ## 8. 集成方检查清单
@@ -347,8 +416,9 @@ timestamp=2026-12-05T07:21:31.629Z level=ERROR run=abbc9347 message="Failed to d
    **无残留进程、无延迟写入**（三次样本：只读 17s / 写 23s / 强制 execute 27s；写任务在完成 45s 后做
    二次 mtime 快照，无任何变化）。`execute` 工具存在、`toolCalls` 可读、本配置下目录无文件工具、
    `Bun`/`process` 均未暴露（均 ✅，见 §4.2）。仍**未验证**的是：① 目录里出现写工具、或开启 full 模式
-   （`Bun.write`）时，文件清单究竟漏多少；② 描述里「超时后转后台继续跑并返回 job ID」的脚本，
-   是否能在 `run` 退出后真的继续改文件（机制已由二进制描述确认，但没有复现样本）。
+   （`Bun.write`）时，文件清单究竟漏多少；② `execute` 脚本**自身**超时（而非单次 `fetch` 超时）会不会
+   转后台——`fetch` 的 30 s 超时先触发，所以这一层没走到（见 §4.3；`shell` 的转后台路径已实测，
+   且 `run` 会 `background_wait` 等它，不提前退出）。
 
 ## 附录 A：复现环境
 

@@ -780,13 +780,15 @@ bump，Phase 2）前必须先补的是 §12.1 的 R1 与 R2 的实证，而不�
    违反减熵。改为「用测试钉住 2.x 错误路径 + 钉住 2.x 日志行返回 null（防止有人放宽成任意
    `level=ERROR` 而误伤 1.x 的 163 条无害 ERROR）」。
 
-另有一项**已验**、一项**未验**：
+另有一项**已验**、一项**部分验**：
 
 - ~~`--standalone` 下 `--session` 续跑能否读到同一 DB~~ ✅ **已验证**（2026-12-04 真机）：
   round 2 的 argv 含 `--session ses_…`，worker 主动引用了上一轮的问题 ⇒ 上下文真的接上了。
-- 2.x 后台子代理 / Code Mode 是否让 `run` 提前退出（任务可能报 `completed` 而后台还在改文件，
-  `files_changed` 也不全）——**未验**（见 §12.1 R2）。
-  2026-12-09 实测补充：正常完成后 **无残留进程、事后 mtime 无变化**（只读 / 写 / 强制 execute 三次样本）；
+- ~~2.x 后台脚本是否让 `run` 提前退出~~ ⚠️ **2026-12-09 实测：不提前退出**。`shell` 命令超 120 s 会转后台
+  （返回 shell ID + PID + 输出文件），但 `run` 会发 `background_wait` 事件**挂在那里等**，命令做完再开新
+  step（`sleep 200` 样本：本轮墙钟 203 s、`completed`、0 残留、文件写于收尾前 3 s）。代价换到了另一边
+  ——**后台命令静默延长本轮墙钟，期间 stdout 零输出**，见 §12.1 R2 ①。
+  2026-12-09 另三次样本：正常完成后 **无残留进程、事后 mtime 无变化**（只读 / 写 / 强制 execute）；
   `execute` 工具确实会出现在正常任务里，但**本机目录里没有写工具**（`tools.write` → `Unknown tool 'write'.`，
   `Bun`/`process` 未暴露）⇒ 它今天改不了文件，R2 的第 ② 条成因**当前不可达**，只作为「目录将来变化」的预警。
 
@@ -795,7 +797,7 @@ bump，Phase 2）前必须先补的是 §12.1 的 R1 与 R2 的实证，而不�
 | # | 风险 | 现状与缓解 |
 |---|---|---|
 | R1 | **2.x 真实配额耗尽未实测** | 只证明了解析层认得配额文案。若真实配额耗尽不走 stdout error，而 watcher 在 2.x 上又是有意失效的 ⇒ **没有兜底观测面**：首轮无输出退到 600s 首步看门狗，运行中途静默退到全局超时。 |
-| R2 | **2.x 的 `files_changed` 可能偏小，两条独立成因** | ① `run` 在后台子代理 / Code Mode 后台脚本还在写时退出 ⇒ 任务报 `completed`、清单不全（机制已在 2.4.4 的 `execute` 工具描述里确认——「超时后转后台继续跑、立即返回 job ID」——但**没有复现样本**）；② 新增的 `execute` 工具（`input.code`，见 [`../research/opencode-1x-vs-2x.md`](../research/opencode-1x-vs-2x.md) §4.2）。⚠️ **2026-12-09 实测把 ② 的严重性降级**：`execute` 的事件里带 `state.metadata.metadata.toolCalls[]`（内部 `tools.*` 调用可读，不是黑盒），且本机 Code Mode 目录 16 个工具里**没有任何读写/shell 工具**，`tools.write` 返回 `Unknown tool 'write'.`，`Bun`/`process` 均未暴露 ⇒ **今天它写不了文件，`files_changed` 不会因此失真**。暴露面仅是「上游将来把写工具放进目录 / 开启 full 模式」。届时正确修法是读 `toolCalls[*].input` 并在 `truncated` 时降级，**不是**用正则啃 `code`（早先那条「正则必假阳性」的推断已作废）。 |
+| R2 | **2.x 的 `files_changed` 可能偏小，两条独立成因** | ① ~~`run` 在后台脚本还在写时退出~~ **2026-12-09 实测否定**：`shell` 超过 120 s 会转后台（返回 shell ID + PID），但 `run` **不退出**，而是发一条 `background_wait` 事件挂在那里等，命令做完再开新 step；样本 `task_mxfrb1zw_b42d60`（`sleep 200`）本轮墙钟 203 s、`completed`、0 残留、文件写于收尾前 3 s。⇒ 真实代价反过来了：**后台命令悄悄延长本轮墙钟，且 `background_wait` 期间 stdout 零输出**，命令逼近 `timeout_sec` 时会撞本轮超时被 `killTree` 连坐（cancel 路径 2026-12-09 实测连坐成功——`late3.txt` 始终未出现、opencode 自己的 shutdown 报告 `Still pending: … opencode.exe serve`、shell 输出文件 0 字节；timeout 走同一套 `killTree(child.pid)` 但未单独跑样本，见 [`../research/opencode-1x-vs-2x.md`](../research/opencode-1x-vs-2x.md) §4.4）。② 新增的 `execute` 工具（`input.code`，见 [`../research/opencode-1x-vs-2x.md`](../research/opencode-1x-vs-2x.md) §4.2）。⚠️ **2026-12-09 实测把 ② 的严重性降级**：`execute` 的事件里带 `state.metadata.metadata.toolCalls[]`（内部 `tools.*` 调用可读，不是黑盒），且本机 Code Mode 目录 16 个工具里**没有任何读写/shell 工具**，`tools.write` 返回 `Unknown tool 'write'.`，`Bun`/`process` 均未暴露 ⇒ **今天它写不了文件，`files_changed` 不会因此失真**。暴露面仅是「上游将来把写工具放进目录 / 开启 full 模式」。届时正确修法是读 `toolCalls[*].input` 并在 `truncated` 时降级，**不是**用正则啃 `code`（早先那条「正则必假阳性」的推断已作废）。 |
 | R3 | **2.x 失败时延与重试语义和 1.x 不同** | 2.x 内建 11 次退避 ≈86s 才吐终态 error；`isTransientError` 不含 `ECONNREFUSED` ⇒ 2.x 的 transport 失败不触发 runner 的 3 次重试；配额文案也不在重试列表。结果符合「额度不重试」的意图，但是**巧合而非设计**。 |
 | R4 | **每轮一次探测子进程** | 缓存只在进程内有效，runner 是**每轮一进程**（续跑 `needs_input` 会新起 runner，`src/tools/submit.ts:240-246`）⇒ `auto` 下每轮付一次 `bin run --help`（超时上限 5s），多轮任务付 N 次。可接受；wrapper 用户会从「能跑」变成「每轮 failed」，需 `compat=v1`，README 与 §11 已写。 |
 | R5 | **`OPENCODE_CALIBRATED` 含 `2.4.4` 但没有 src 消费点** | `opencode-runtime.ts` 已注明「doctor 提示未校准尚未实现」。它**不是**已有行为，别当成 2.x 已被 doctor 认出来。 |
