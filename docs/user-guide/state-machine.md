@@ -86,6 +86,11 @@ runner 盯住这份日志（按 `session.id` 认领，并发任务不会串味�
 `Free usage limit reached.`），字段编码也换过（扁平 `error.error="…"` 与结构化
 `error.error.message="…"` 并存），按措辞匹配在它们面前必然漏。原文只用来决定要不要推 ⚠️ 配额卡。
 
+> ⚠️ **本节描述的是 1.x（`opencode-ai`）。** 2.x 把字段换成了 `sessionID=` / `Failed to drain Session`，
+> agent-ex **有意不适配**——2.x 的失败走 stdout 的 `type:"error"` 事件并伴随非 0 退出，适配日志属重复
+> 已有信息的通道（理由见 [`opencode-1x-vs-2x.md`](../research/opencode-1x-vs-2x.md) §4.1）。
+> 后果：**2.x 上这条 180s 闸门不触发**，兜底只剩首步看门狗（600s）与全局超时（`timeout_sec`）。
+
 > 2026-11-16 修：旧实现把「落终态」挂在 agent 的 `close` 事件上（进程退出**且** stdio 全关），
 > 管道被逃逸孙进程占住时该事件永不触发 —— 真实任务 `task_mwhlwihp_29b736` 因此在 `running`
 > 挂了 16.5 小时，最后靠人工 `cancel` 收场。

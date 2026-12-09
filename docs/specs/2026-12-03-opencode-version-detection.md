@@ -794,5 +794,6 @@ bump，Phase 2）前必须先补的是 §12.1 的 R1 与 R2 的实证，而不�
 | R1 | **2.x 真实配额耗尽未实测** | 只证明了解析层认得配额文案。若真实配额耗尽不走 stdout error，而 watcher 在 2.x 上又是有意失效的 ⇒ **没有兜底观测面**：首轮无输出退到 600s 首步看门狗，运行中途静默退到全局超时。 |
 | R2 | **2.x 后台子代理 / Code Mode 可能让 `run` 提前退出** | 无代码侧缓解。一旦发生：任务报 `completed` 而后台仍在改文件，`files_changed` 不全——2.x 用户当前最可能踩的静默错误。 |
 | R3 | **2.x 失败时延与重试语义和 1.x 不同** | 2.x 内建 11 次退避 ≈86s 才吐终态 error；`isTransientError` 不含 `ECONNREFUSED` ⇒ 2.x 的 transport 失败不触发 runner 的 3 次重试；配额文案也不在重试列表。结果符合「额度不重试」的意图，但是**巧合而非设计**。 |
-| R4 | **每任务一次探测子进程** | 缓存只在进程内有效，runner 是每任务一进程 ⇒ `auto` 下每任务付一次 `bin run --help`（超时上限 5s）。可接受；wrapper 用户会从「能跑」变成「每任务 failed」，需 `compat=v1`，README 与 §11 已写。 |
+| R4 | **每轮一次探测子进程** | 缓存只在进程内有效，runner 是**每轮一进程**（续跑 `needs_input` 会新起 runner，`src/tools/submit.ts:240-246`）⇒ `auto` 下每轮付一次 `bin run --help`（超时上限 5s），多轮任务付 N 次。可接受；wrapper 用户会从「能跑」变成「每轮 failed」，需 `compat=v1`，README 与 §11 已写。 |
 | R5 | **`OPENCODE_CALIBRATED` 含 `2.4.4` 但没有 src 消费点** | `opencode-runtime.ts` 已注明「doctor 提示未校准尚未实现」。它**不是**已有行为，别当成 2.x 已被 doctor 认出来。 |
+| R6 | **观测面三个实现缺口（与 2.x 无关，1.x 同样存在）** | ① `log-tail.ts` 轮转只按「文件变小」判断：rename + 新建且新文件在一次轮询内 ≥ 旧 offset 时会跳字节、读半行 ⇒ 漏一条 ERROR；② `stop` 不 flush 最后半行（无换行的终态错误会丢）；③ `runner.ts` close 时 `disarmExternalError` 丢弃证据，`exit 0 + 无 result 事件 + 有 stream error` 理论上会判 `completed`。三者最坏是漏报/误报，**不会卡 `running`**，故不阻断发布；详见 [`../reviews/2026-12-09-opencode-compat-review-6.md`](../reviews/2026-12-09-opencode-compat-review-6.md) F6–F8。 |
