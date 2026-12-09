@@ -1,6 +1,6 @@
 # opencode 1.x ↔ 2.x 差异清单（集成方视角）
 
-- 最后实测：2026-12-03
+- 最后实测：2026-12-09（2.x 真机跑任务；2026-12-03 为基线对照）
 - 实测版本：**1.19.6**（npm `opencode-ai`，该包已停更）· **2.4.4**（npm `@opencode/cli`，
   `npm view @opencode/cli version` 于 2026-12-03 即为 2.4.4）
 - 用途：上游差异的**单一事实来源**。本文不绑定任何具体集成方；agent-ex 的落点见
@@ -14,13 +14,16 @@
 ## 0. 一句话结论
 
 2.0 是架构级重写（**包名、进程模型、日志、事件字段、CLI 面**都变了），但 `run` 主链路仍在。
-集成方真正会踩的只有 5 个点：
+集成方真正会踩的只有 6 个点：
 
 1. 包名与 `--version` 输出格式变了 → 版本判断失效；
 2. 默认从「每次拉起本地 server」变成「连用户级共享 service」→ env / cancel 语义失效；
 3. `tool_use` 路径字段 `filePath` → `path`；
 4. `models` 不再接受 provider 位置参数；
-5. 日志 `session.id=` → `sessionID=`，错误措辞换了一套。
+5. 日志 `session.id=` → `sessionID=`，错误措辞换了一套；
+6. **新增 `execute` 工具（Code Mode 运行时）**：入参只有 `code`，能在 `run` 之外起后台脚本、
+   能 `fetch` 出网、能调宿主给的 `tools.*`。它的事件里带 `toolCalls`（可审计），但按顶层
+   `input.path` 提取文件清单的实现会在「目录里有写工具 / 开启 full 模式」时漏（见 §4.2）。
 
 ## 1. 身份与安装
 
@@ -131,30 +134,12 @@
 | `text` 事件 | 整段快照 | ✅ 仍是整段快照 |
 | `step_finish` | 无 `text` | ✅ 仍无 `text`（只有 `reason` / `tokens` / `cost`） |
 | `tool_use` 路径 | `part.state.input.filePath` | ✅ **`part.state.input.path`**（read/write/edit 一致） |
-| 工具名 | `bash` | ✅ **`shell`**；`read`/`write`/`edit` 未变；**新增 `execute`**（见 §4.2） |
+| 工具名 | `bash` | ✅ **`shell`**；`read`/`write`/`edit` 未变；**新增 `execute`**（Code Mode，1.x 不注册，见 §4.2） |
 | part 标识 | `part.id` = `prt_*`，`part.callID` = `call_*` | ⚠️ 部分事件新增 `partID` = `prt_*`，而 `part.id` 变成 **call id**（单样本） |
 | 错误事件 | `error.data.{message,statusCode,isRetryable}` | ✅ **`error.{type,message}`**（如 `provider.no-route`），`statusCode` 可能缺失 |
 
 > 解析建议：**字段兼容读取，不要按版本分支**。`input.path ?? input.filePath ?? input.file_path`
 > 的降级顺序对两版都成立，且对未来版本更宽容。
-
-### 4.2 `execute`：2.x 多出来的工具（✅ 实测，2.4.4 / 2026-12-09）
-
-2.4.4 的 `run` 会调用一个 1.x 没有的工具 `execute`，入参**只有 `code`**：
-
-```json
-{"type":"tool_use","part":{"tool":"execute","state":{"status":"completed",
-  "input":{"code":"const r = await tools.bash ? null : null; return \"noop\""}}}}
-```
-
-即它是一个**能拿到 `tools.*` 的代码执行沙箱**（上面这条样本里，模型在探测 `tools.bash` 是否存在）。
-
-对集成方的意义：**任何按 `tool_use.input.path` 提取文件路径的实现，遇到 `execute` 都拿不到路径**。
-模型一旦改用 `execute` 包一层 `tools.write(...)`，文件清单就不再反映真实改动。这与「后台子代理在 `run`
-退出后继续写」是**两条独立缺口**，后果相同（`files_changed` 偏小）。
-
-**无法静态缓解**：`code` 是动态字符串，正则提取路径只会制造假阳性。可行方向只有「检测到 `execute`
-就把该任务的清单标为不完整」，属集成方的产品决定，不是解析层能解决的。
 
 ### 4.1 错误通道：2.x 把「只能看日志」变成了「stdout 会说话」（✅ 实测）
 
@@ -184,6 +169,84 @@
 
 > 结论：**2.x 下不要用日志判断终态**。日志通道在 2.x 上三重不匹配（见 §5），而 stdout 是完整、
 > 结构化、带退出码的。日志只在 1.x 下才是唯一通道。
+
+### 4.2 `execute`：Code Mode 运行时（1.x 从不暴露，2.x 会主动调用；✅ 实测 2026-12-09）
+
+这是两版工具面上**唯一新增的能力**（`bash`→`shell` 只是改名，`read`/`write`/`edit` 未变），
+也是唯一自带「执行任意代码」的入口。它容易被漏掉，因为顶层 `tool_use` 事件长得和其他工具一样。
+
+**形态**。2.4.4 会调用一个 1.x 从不暴露的工具 `execute`，入参**只有 `code`**（裸 JS，无代码围栏、
+无 JSON 包装）：
+
+```json
+{"type":"tool_use","part":{"tool":"execute","state":{"status":"completed",
+  "input":{"code":"const r = await tools.bash ? null : null; return \"noop\""},
+  "output":"noop",
+  "metadata":{"metadata":{"toolCalls":[],"truncated":false}, "rawInput":"{\"code\":\"…\"}"}}}}
+```
+
+二进制里的自述（`strings` 提取，2.4.4）：`@opencode/CodeModeTool/Run`，描述为
+「Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls
+and HTTP requests, and compose their results.」几条硬约束也写在描述里：
+
+- 每次调用是**独立程序**，不共享状态；没有 `setTimeout`；
+- `fetch` 可用（即**沙箱内能发网络请求**）；
+- 「All other external access goes through `tools`」——除 `fetch` 与（可选）`Bun` 之外，一切都要经
+  `tools.<ns>.<tool>()`；
+- 「Scripts still running after their timeout **move to the background and keep running**. Background
+  scripts return a job ID immediately」⇒ **这是「`run` 已退出而工作仍在继续」的机制来源**——
+  不必等后台子代理，Code Mode 自己就能在 `run` 之外留下活进程。
+
+**1.x 到底有没有？** 二进制里**有** CodeModeTool 模块（能提到 `tools.$codemode.search`、
+`Tool namespace '…' is reserved for CodeMode discovery tools`），但**没有注册 `execute` 工具**：
+2.4.4 的那句描述文本在 1.19.6 里搜不到，且本机 **163 个历史任务日志中 0 次**出现
+`"tool":"execute"`（同样的用法在 2.4.4 上第一次跑就出现了）。注意两版的目录发现语法也不同：
+1.x `tools.$codemode.search` / 2.x 顶层 `search`。⇒ 结论按**行为**说：1.x 不暴露，2.x 暴露。
+
+**关键：它不是黑盒，`toolCalls` 是可审计的。** 这个工具的事件里带着它内部调用过什么：
+
+```
+part.state.metadata.metadata.toolCalls = [{ tool, status, input }, …]
+part.state.metadata.metadata.truncated = boolean
+```
+
+实测样本（让模型用 `execute` 去写文件，它先用 `search` 探目录）：
+
+```json
+{"toolCalls":[{"tool":"search","status":"completed","input":{"query":"write file","limit":20}}],
+ "truncated":false}
+```
+
+⇒ 想从 `execute` 里捞路径，**不需要正则去啃 `code` 字符串**，读 `toolCalls[*].input` 即可。
+`truncated: true` 时才有信息丢失，此时应把清单标为不完整。
+
+**`tools` 里有什么，取决于宿主的 Code Mode 目录**，且是动态的（二进制原文：「No Code Mode tools are
+currently available. **Later Code Mode catalog updates may add or remove tools.**」）。在 agent-ex 的
+`run --standalone --auto` 下实测，目录**正好 16 个，没有任何文件读写 / shell 工具**：
+
+```
+tools.automation.{create,delete,list,pause,resume}
+tools.generate_image, tools.generate_video
+tools.opencode.{list_mcp_events,list_mcp_resources,models,read_mcp_resource,
+                session.move,session.rename,worktree_create,worktree_list,worktree_remove}
+```
+
+`tools.write(...)` 的真实返回是 **`Unknown tool 'write'.`**；同一次任务里 `typeof Bun === "undefined"`、
+`typeof process === "undefined"` ⇒ 二进制描述里提到的「full 模式（`Bun.file` / `Bun.write` / `Bun.Glob`
++ `path` 全局）」在这套配置下**没有开启**，因此也没有绕过 `tools` 直写文件系统的路径。
+
+**对集成方（尤其按 `tool_use.input.path` 提取文件清单的实现）意味着什么**：
+
+1. 裸 `execute` **不会**让文件清单失真——它在本配置下根本写不了文件（实测：强制要求用 `execute` 写，
+   结果是 `Unknown tool 'write'.`，磁盘 0 文件）。「模型用 `execute` 包 `tools.write`」不是凭空可能，
+   而是**要求宿主目录里先有写工具**。
+2. 但目录是**动态**的：宿主一旦把 `write` 放进 Code Mode 目录、或开启 full 模式（`Bun.write`），
+   文件变更就只出现在 `toolCalls` 里（或连 `toolCalls` 都不出现），顶层的 `tool_use` 路径提取会漏。
+   ⇒ 正确姿势是「**顶层 `path` + `execute.toolCalls[].input` 双读**」，并在 `truncated` 时降级。
+3. `fetch` 可用 ⇒ Code Mode 是一条**独立的出网通道**。若集成方靠「清空 env / 无网络」来隔离 worker，
+   这层不受影响，需要单独考虑。
+4. 目录里出现 `generate_image` / `automation.*` 这类**用户全局 MCP 工具**⇒ 与「私有 server 继承 HOME
+   与全局插件」同源：agent 的 hermetic env 不覆盖 Code Mode 目录。
 
 ## 5. 日志
 
@@ -242,7 +305,9 @@ timestamp=2026-12-05T07:21:31.629Z level=ERROR run=abbc9347 message="Failed to d
 - **权限**：2.x `external_directory` 默认 allow（1.x 会 ask）📄。`--auto` 两版都在，但安全边界口径变了。
 - **指令发现**：2.x 按目录逐级发现 `AGENTS.md`，`CLAUDE.md` 回退也按目录；1.x 是全局首个命中 📄。
 - **后台子代理 / Code Mode**：2.x 子代理默认后台执行、MCP 默认走 Code Mode 📄 ⇒ 可能改变
-  「`run` 何时退出」与「`tool_use` 是否逐个出现」（❓ 影响任务完成判定与文件清单）。
+  「`run` 何时退出」与「`tool_use` 是否逐个出现」。已实测的落点：`execute` 工具真的会出现、
+  内部调用可在 `toolCalls` 里看到（见 §4.2）；但「后台脚本在 `run` 退出后继续写」仍无复现样本
+  （机制见 §4.2 的二进制描述）。
 - **配置归一化**：V1 配置里的 `small_model` 映射到 title agent 📄。
 
 ## 8. 集成方检查清单
@@ -252,6 +317,11 @@ timestamp=2026-12-05T07:21:31.629Z level=ERROR run=abbc9347 message="Failed to d
 - [ ] **2.x 的 `run` 必须带 `--standalone`**（否则挂共享 service，静默出错），且参数错误/探测失败时必须**响亮失败**（不要退化成「成功但无输出」）
 - [ ] 若用 `--help` 探测能力：**合并 stdout + stderr**（1.x 的 help 全在 stderr、2.x 全在 stdout，✅ 实测；只读 stdout 会在 1.x 上拿到空串）
 - [ ] `tool_use` 路径按 `path → filePath → file_path` 兼容读取
+- [ ] 若用文件清单：**同时读 `execute` 的 `part.state.metadata.metadata.toolCalls[*].input`**，
+      并在 `metadata.truncated === true` 时把清单标为不完整（别去正则啃 `code`，见 §4.2）
+- [ ] 若靠「清空 env / 无网络」隔离 worker：注意 2.x Code Mode 自带 `fetch`，且 `tools` 目录来自
+      用户全局 MCP 配置（实测出现 `generate_image` / `automation.*`），env 隔离覆盖不到这一层
+- [ ] 别假设 Code Mode 目录是静态的（上游原话：catalog updates **may add or remove** tools）
 - [ ] `models` 不带位置参数
 - [ ] 别把「列模型」当只读预检：2.x 会顺带拉起常驻 `serve --service`（✅ 实测），
       别在预检后 kill 它 —— 可能是用户 TUI 正在用的那个
@@ -274,20 +344,28 @@ timestamp=2026-12-05T07:21:31.629Z level=ERROR run=abbc9347 message="Failed to d
 5. `@opencode/cli` 的 postinstall 在各 npm `allowScripts` 策略下是否被拦。
 6. 1.x 专有 flag 传给 2.x 时的具体报错形态。
 7. 后台子代理 / Code Mode 对退出时机与 `tool_use` 粒度的影响。—— 2026-12-09 部分实测：正常完成后
-   **0 残留进程、无延迟写入**（两次样本：只读 17s / 写 23s，事后 mtime 二次快照无变化）；
-   `execute` 工具存在已确认（§4.2）。仍未验的是：它是否会让 `run` 提前退出。
+   **无残留进程、无延迟写入**（三次样本：只读 17s / 写 23s / 强制 execute 27s；写任务在完成 45s 后做
+   二次 mtime 快照，无任何变化）。`execute` 工具存在、`toolCalls` 可读、本配置下目录无文件工具、
+   `Bun`/`process` 均未暴露（均 ✅，见 §4.2）。仍**未验证**的是：① 目录里出现写工具、或开启 full 模式
+   （`Bun.write`）时，文件清单究竟漏多少；② 描述里「超时后转后台继续跑并返回 job ID」的脚本，
+   是否能在 `run` 退出后真的继续改文件（机制已由二进制描述确认，但没有复现样本）。
 
-## 附录 A：复现环境（2026-12-03 实测基线）
+## 附录 A：复现环境
 
 | | 版本 | bin | `--version` 输出 |
 | :-- | :-- | :-- | :-- |
 | 1.x | `1.19.6` | `~/.opencode/bin/opencode` | `1.19.6` |
-| 2.x | `2.4.4` | `$TMP/node_modules/.bin/opencode` | `opencode v2.4.4` |
+| 2.x | `2.4.4` | `$TMP/node_modules/.bin/opencode`（2026-12-03 基线）；`~/.local/opencode2/node_modules/.bin/opencode`（2026-12-09 那些 ✅ 来源） | `opencode v2.4.4` |
 
-2.x 的临时安装目录（本文所有 ✅ 结论都出自这里）：
+2.x 的**装机目录**用的是 `$TMP/oc2`（临时、会被系统清理），后续真机验证改用稳定目录
+`~/.local/opencode2`（`cp -c` 备份过 `~/.local/share/opencode/opencode.db`，schema 指纹在两版运行前后
+一致）。两者都是同一套 `npm install --prefix` 装法：
 
 ```bash
+# 临时（2026-12-03 基线用的）
 TMP=/var/folders/ls/bl6x1sd16rg8fmj9qb36n3c80000gn/T/opencode/oc2
+# 稳定（2026-12-09 起，agent-ex 的 executors.opencode.bin 指向这里）
+TMP=~/.local/opencode2
 
 npm install --prefix "$TMP" --no-save --no-audit --no-fund \
   @opencode/cli@2.4.4 --registry https://registry.npmmirror.com
