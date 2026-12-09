@@ -131,12 +131,30 @@
 | `text` 事件 | 整段快照 | ✅ 仍是整段快照 |
 | `step_finish` | 无 `text` | ✅ 仍无 `text`（只有 `reason` / `tokens` / `cost`） |
 | `tool_use` 路径 | `part.state.input.filePath` | ✅ **`part.state.input.path`**（read/write/edit 一致） |
-| 工具名 | `bash` | ✅ **`shell`**；`read`/`write`/`edit` 未变 |
+| 工具名 | `bash` | ✅ **`shell`**；`read`/`write`/`edit` 未变；**新增 `execute`**（见 §4.2） |
 | part 标识 | `part.id` = `prt_*`，`part.callID` = `call_*` | ⚠️ 部分事件新增 `partID` = `prt_*`，而 `part.id` 变成 **call id**（单样本） |
 | 错误事件 | `error.data.{message,statusCode,isRetryable}` | ✅ **`error.{type,message}`**（如 `provider.no-route`），`statusCode` 可能缺失 |
 
 > 解析建议：**字段兼容读取，不要按版本分支**。`input.path ?? input.filePath ?? input.file_path`
 > 的降级顺序对两版都成立，且对未来版本更宽容。
+
+### 4.2 `execute`：2.x 多出来的工具（✅ 实测，2.4.4 / 2026-12-09）
+
+2.4.4 的 `run` 会调用一个 1.x 没有的工具 `execute`，入参**只有 `code`**：
+
+```json
+{"type":"tool_use","part":{"tool":"execute","state":{"status":"completed",
+  "input":{"code":"const r = await tools.bash ? null : null; return \"noop\""}}}}
+```
+
+即它是一个**能拿到 `tools.*` 的代码执行沙箱**（上面这条样本里，模型在探测 `tools.bash` 是否存在）。
+
+对集成方的意义：**任何按 `tool_use.input.path` 提取文件路径的实现，遇到 `execute` 都拿不到路径**。
+模型一旦改用 `execute` 包一层 `tools.write(...)`，文件清单就不再反映真实改动。这与「后台子代理在 `run`
+退出后继续写」是**两条独立缺口**，后果相同（`files_changed` 偏小）。
+
+**无法静态缓解**：`code` 是动态字符串，正则提取路径只会制造假阳性。可行方向只有「检测到 `execute`
+就把该任务的清单标为不完整」，属集成方的产品决定，不是解析层能解决的。
 
 ### 4.1 错误通道：2.x 把「只能看日志」变成了「stdout 会说话」（✅ 实测）
 
@@ -255,7 +273,9 @@ timestamp=2026-12-05T07:21:31.629Z level=ERROR run=abbc9347 message="Failed to d
 4. 2.x 是否还能关闭插件（`--pure` / `OPENCODE_DISABLE_DEFAULT_PLUGINS` 的替代）。
 5. `@opencode/cli` 的 postinstall 在各 npm `allowScripts` 策略下是否被拦。
 6. 1.x 专有 flag 传给 2.x 时的具体报错形态。
-7. 后台子代理 / Code Mode 对退出时机与 `tool_use` 粒度的影响。
+7. 后台子代理 / Code Mode 对退出时机与 `tool_use` 粒度的影响。—— 2026-12-09 部分实测：正常完成后
+   **0 残留进程、无延迟写入**（两次样本：只读 17s / 写 23s，事后 mtime 二次快照无变化）；
+   `execute` 工具存在已确认（§4.2）。仍未验的是：它是否会让 `run` 提前退出。
 
 ## 附录 A：复现环境（2026-12-03 实测基线）
 
