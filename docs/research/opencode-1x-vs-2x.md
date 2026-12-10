@@ -484,7 +484,10 @@ npm install --prefix "$TMP" --no-save --no-audit --no-fund \
 - 该路径在 macOS 的 per-user temp（`/var/folders/.../T/`）下，**会被系统清理**。
   需要复现时重跑上面那条 `npm install`；引用它时请连版本号一起写（`oc2` = 2.4.4）。
 - 安装时 npm 报 `install scripts not yet covered by allowScripts` 警告，macOS arm64 仍装出可用的
-  原生二进制（包内自带 + 平台 optionalDependencies）；其他平台的 `allowScripts` 行为 ❓ 未验证。
+  原生二进制（包内自带 + 平台 optionalDependencies）。**Linux x64 同样如此**（2026-12-10 实证：
+  ubuntu-latest / node 24，裸 `npm install --prefix` 装 `opencode-ai@1.19.6` 与 `@opencode/cli@2.4.4`，
+  两版二进制都能应答 `run --help`，`--version` 分别是 `1.19.6` / `opencode v2.4.4`
+  ⇒ 每个 CI run 都在验，见 `.github/workflows/ci.yml` 的 `opencode-contract` job）。
 - **「临时安装」≠「隔离运行」**：2.x 仍读写 `~/.local/share/opencode/`（DB、`auth.json`、日志），
   与 1.x 共用 —— 所以 §2 的结论（共用 DB、继承 `HOME`、残留 service 静默 137）都是在
   「同一台机器的真实环境」里测出来的，不是干净容器。
