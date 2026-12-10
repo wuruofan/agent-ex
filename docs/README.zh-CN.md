@@ -15,11 +15,11 @@
 
 三种典型协作形态——都只是 `submit` 的不同 prompt，**不需要任何新工具**：
 
-| 形态 | 怎么用 |
-| :--- | :--- |
-| **派发实现** | `submit(prompt=<自包含工单>)` → worker 独立完成 → `agent-ex wait` 带回结果 |
-| **独立起草方案** | `submit(prompt="读 docs/ 与代码，产出设计方案写到 docs/plans/x.md")` |
-| **相互 review** | `submit(prompt="审阅 docs/plans/x.md，按可执行性/遗漏/矛盾列问题")` |
+| 形态             | 怎么用                                                                     |
+| :--------------- | :------------------------------------------------------------------------- |
+| **派发实现**     | `submit(prompt=<自包含工单>)` → worker 独立完成 → `agent-ex wait` 带回结果 |
+| **独立起草方案** | `submit(prompt="读 docs/ 与代码，产出设计方案写到 docs/plans/x.md")`       |
+| **相互 review**  | `submit(prompt="审阅 docs/plans/x.md，按可执行性/遗漏/矛盾列问题")`        |
 
 ## 特性
 
@@ -59,59 +59,64 @@ npx -y agent-ex-mcp@latest init
 
 ## 快速开始
 
+### 让主 Agent 自己配
+
+把这段发给正在用的主 Agent —— 它能跑命令、读写文件，也知道自己的 MCP 配置在哪：
+
+```
+帮我安装并配置 agent-ex MCP（https://github.com/wuruofan/agent-ex）：
+1. 跑 npx -y agent-ex-mcp@latest init --yes，本机没 claude / opencode 时加 --download-opencode
+2. 把 init 打印的注册片段写进你自己的 MCP 配置，command / args 用它的绝对路径
+3. 跑 agent-ex skill install，装 agent-ex-dispatch
+4. 用 agent_ex_version 确认连上，再用 agent_ex_doctor
+注意：Codex 要在 server 表里加 default_tools_approval_mode = "approve"，否则每次调用都弹 allow；
+AGENT_EX_HOME 只有非默认时才写 env；部分宿主还要你在界面上信任 / 打开这个 MCP。
+```
+
+### 手动配置
+
 ```bash
 agent-ex init
 ```
 
-`init` 是交互式的：探测 agent CLI、问 provider 与密钥、写 `config.json` + `.env`，
-最后**直接打印可粘贴的 MCP 注册片段**。把它拷进你的 MCP 客户端配置
-（Trae：`TRAE SOLO CN/User/mcp.json`；WorkBuddy：`~/.workbuddy/mcp.json`）：
+`init` 交互式：探测 claude / opencode、问 provider 与密钥、写 `config.json` + `.env`（都没装时会问
+要不要下载固定版 opencode，~174 MB），最后打印可直接粘贴的 **MCP 注册片段**，写进下表的文件：
 
-**一个 agent CLI 都没装时**它不会再直接退出，而是问你要不要下载一份**固定版本**的 opencode。
-非交互形态（可以让 AI 代跑）：
+| 宿主 | 配置文件 | 格式 |
+| :--- | :--- | :--- |
+| WorkBuddy | `~/.workbuddy/mcp.json` | JSON |
+| Trae SOLO CN（macOS） | `~/Library/Application Support/TRAE SOLO CN/User/mcp.json` | JSON |
+| Codex（ChatGPT 桌面 app） | `~/.codex/config.toml` | TOML |
+| MiniMax Code | `~/.minimax/mcp.json` | JSON |
 
-```bash
-npx -y agent-ex-mcp@latest init --yes                      # 单独跑绝不下载任何东西
-npx -y agent-ex-mcp@latest init --yes --download-opencode  # 没有 CLI 时才下载 opencode
-```
+四个都是实测注册过的宿主；别的客户端读标准 `mcpServers` 就照抄。Codex 是 TOML：
+`[mcp_servers.agent-ex]` + `command` / `args` + 上面那行 approval。
 
-`-y` 是 `--yes` 的简写。注意别混：`npx -y` 里的那个 `-y` 是 npx 的「别问，直接装这个包」，
-后面那个才是 `agent-ex init` 的。
+#### 示例 MCP 配置
 
-> **隐私**：用 opencode 的 zen 免费模型时，**任务 prompt 与 worker 读到的文件内容会发往
-> `opencode.ai`**。免费池会轮换，也可能被限流（429）—— 受影响的任务会落 `failed` 并给出
-> 可读原因，不会一直挂着。
-
-```jsonc
+```json
 {
   "mcpServers": {
     "agent-ex": {
-      "command": "/abs/path/to/node",          // init 现场打印
+      "command": "/abs/path/to/node",
       "args": ["/abs/path/to/node_modules/agent-ex-mcp/dist/server.js"]
     }
   }
 }
 ```
 
-> **建议写绝对路径。** MCP 客户端拉起 server 时**不继承你的 shell PATH**，
-> 而 `node_modules/.bin` 只有 `npm run` / `npx` 执行时才会临时注入。
-> 实测 `PATH=/usr/bin:/bin` 下裸写 `"command": "agent-ex"` 直接 `command not found`，写绝对路径则正常。
-> `init` 会把它启动时用的绝对路径直接打给你，照抄即可。
->
-> ```bash
-> which node        # 例如 /Users/<you>/.nvm/versions/node/v24.18.0/bin/node
-> ```
->
-> **不想改文件？** 把上面那段贴给你正在对话的主 Agent，说一句「把它配到你自己的 MCP 客户端里」
-> —— 它知道你那个客户端该写哪个文件、用 JSON 还是 TOML。它猜不到的只有两件事：Codex 要在
-> server 表里加 `default_tools_approval_mode = "approve"`，否则每次工具调用都停下来问 allow
-> （`codex exec` 没有 TTY，会直接失败，改加 `--approve-for-me`）；以及 `AGENT_EX_HOME` 不是默认
-> 的 `~/.agent-ex` 时要写进 env 块。
+只有 `command` 与 `args`：`path_dirs` / `executors` / `profiles` 是 `config.json` 的字段，与 MCP 注册
+无关；`env` 只在 `AGENT_EX_HOME` 非默认时要。两个路径**必须写绝对路径** —— MCP 客户端不继承你的
+shell `PATH`，`init` 打印的就是它解析出的那一条。
 
-之后在对话里说「把 X 派给后台 worker」即可；任务到达终态会推飞书通知（`init` 里配过 webhook 的话）。
+### 快速使用
 
-`init` 重跑是**全量覆盖** `config.json`——只想改单个字段请用 `agent-ex config set` / `agent-ex profile set`。
-详见《[init 详解](user-guide/init.md)》。
+```
+用 agent-ex 派一个后台 worker 读完 docs/plans/x.md 并实现它；到终态后 wait 把报告带回来
+```
+
+终态会推飞书通知（配过 webhook 的话）。`init` 重跑是全量覆盖 `config.json`，改单个字段用
+`config set` / `profile set`，详见《[init 详解](user-guide/init.md)》。
 
 ## 推荐用法：会想的模型去写，免费的模型去干
 
@@ -121,6 +126,9 @@ opencode 的 zen 免费模型。一条命令，不配密钥，敲键盘那部分
 ```bash
 agent-ex profile create opencode-zen-free --use
 ```
+
+> **隐私**：zen 免费模型上，**任务 prompt 与 worker 读到的文件内容会发往 `opencode.ai`**。
+> 免费池会轮换、也可能被限流（429）—— 受影响的任务会落 `failed` 并给出可读原因，不会一直挂着。
 
 然后把它当 **loop** 用，而不是丢一张巨型工单：`submit` → `agent-ex wait` → 自己验收结果 →
 再 `submit` 下一单（worker 停在 `needs_input` 时用 `continue_of` 补答案）。**会写文件的活串行跑**，
@@ -169,6 +177,7 @@ agent-ex skill install
   ```
 
   名字认不出来会直接报错，**磁盘上一个字节都不写**。
+
 - **非交互环境（CI / 管道）直接拒绝执行**（退出码 2），除非显式给 `--yes`：这两个命令会建链、会重指、会删目录。
   `--yes` 的语义是「所有问题都答 yes」，**不是**「所有宿主都链上」。
 
@@ -178,24 +187,24 @@ agent-ex skill install
 
 `agent-ex` 既是 MCP server，也是几个运维子命令的入口：
 
-| 命令 | 作用 |
-| :--- | :--- |
-| `agent-ex init` | 首次安装向导（探测 CLI、生成 `config.json` + `.env`）。**重跑会重写 `config.json`**；覆盖前逐项列出差异并要求确认，旧文件自动备份。一个 CLI 都没装时会问你要不要下载 opencode（~174 MB，MIT），不再直接退出。 |
-| `agent-ex init --yes` | 非交互：全部取默认值、不问任何问题。**绝不下载任何东西**——没有 CLI 时 exit 2 并打印该跑的命令。`-y` 是它的简写。 |
-| `agent-ex init --yes --download-opencode` | 同上，但允许在探测不到 CLI 时下载 opencode。让 AI 代你初始化机器时用这一条。 |
-| `agent-ex doctor` | 体检：把「通知到底通不通」的证据聚合成结论 + 病因 + 修复命令。还会指出 **worker PATH 缺口**（worker 自己的 PATH 解析不到 node/npm/bun/git，尽管你的 shell 里能跑）并给出可直接执行的 `profile set ... path_dirs` 补全命令。**只读**。 |
-| `agent-ex doctor --fix` | 自动修**确定性缺陷**（显式空串关键词、改名前的旧产品名、明文 webhook 落在 config.json）。**不动 `dry_run`**（那是你的偏好）；**不动自定义关键词**（机器人登记什么词是用户的界面）。 |
-| `agent-ex doctor --send` | 额外实发一张**正文不含产品名**的自检卡，验证真实投递。 |
-| `agent-ex config list` | 列出 profiles / executors / notify / defaults 现状。 |
-| `agent-ex config set <key> <value>` | 改单个字段。白名单：`notify.dry_run`、`notify.keyword`、`defaults.timeout_sec`，以及 `executors.<name>.bin`、`executors.<name>.compat`。 |
-| `agent-ex profile list` | 列出所有 profile（标出默认的那个）。 |
-| `agent-ex profile use <profile>` | **切**默认 profile。 |
-| `agent-ex profile create <built-in> [--bin <path>] [--use]` | **物化**一个内置预设（当前：`opencode-zen-free`，零密钥的 opencode 免费模型）。不加 `--use` 只创建；加了顺带切成默认 profile。 |
-| `agent-ex profile set <profile> <KEY> <value>` | 改 profile 的 env 字段，或用保留字 `executor` 改它用哪个 executor、用 `path_dirs` 声明 worker PATH 的额外目录、用 `cost` 声明计费档（`free` / `metered`）。 |
-| `agent-ex wait <task_id>` | **阻塞等一个任务到终态**（或到 `needs_input`），并把 worker 的最终报告提出来。 |
-| `agent-ex skill install` | 把 dispatch skill 装到 `~/.agents/skills`（**随 npm 包分发**），并给本机存在的宿主各建一条软链。`--agent <名字>` 限定只装你点名的宿主。 |
-| `agent-ex skill remove` | 卸载：删掉宿主软链与安装的拷贝。**只删软链**，实体目录一律不碰；只要还有东西留在原地，退出码就是非 0。 |
-| `agent-ex skill status` | 只读：装在哪、是哪一版、哪些宿主还没链。 |
+| 命令                                                        | 作用                                                                                                                                                                                                                                  |
+| :---------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `agent-ex init`                                             | 首次安装向导（探测 CLI、生成 `config.json` + `.env`）。**重跑会重写 `config.json`**；覆盖前逐项列出差异并要求确认，旧文件自动备份。一个 CLI 都没装时会问你要不要下载 opencode（~174 MB，MIT），不再直接退出。                         |
+| `agent-ex init --yes`                                       | 非交互：全部取默认值、不问任何问题。**绝不下载任何东西**——没有 CLI 时 exit 2 并打印该跑的命令。`-y` 是它的简写。                                                                                                                      |
+| `agent-ex init --yes --download-opencode`                   | 同上，但允许在探测不到 CLI 时下载 opencode。让 AI 代你初始化机器时用这一条。                                                                                                                                                          |
+| `agent-ex doctor`                                           | 体检：把「通知到底通不通」的证据聚合成结论 + 病因 + 修复命令。还会指出 **worker PATH 缺口**（worker 自己的 PATH 解析不到 node/npm/bun/git，尽管你的 shell 里能跑）并给出可直接执行的 `profile set ... path_dirs` 补全命令。**只读**。 |
+| `agent-ex doctor --fix`                                     | 自动修**确定性缺陷**（显式空串关键词、改名前的旧产品名、明文 webhook 落在 config.json）。**不动 `dry_run`**（那是你的偏好）；**不动自定义关键词**（机器人登记什么词是用户的界面）。                                                   |
+| `agent-ex doctor --send`                                    | 额外实发一张**正文不含产品名**的自检卡，验证真实投递。                                                                                                                                                                                |
+| `agent-ex config list`                                      | 列出 profiles / executors / notify / defaults 现状。                                                                                                                                                                                  |
+| `agent-ex config set <key> <value>`                         | 改单个字段。白名单：`notify.dry_run`、`notify.keyword`、`defaults.timeout_sec`，以及 `executors.<name>.bin`、`executors.<name>.compat`。                                                                                              |
+| `agent-ex profile list`                                     | 列出所有 profile（标出默认的那个）。                                                                                                                                                                                                  |
+| `agent-ex profile use <profile>`                            | **切**默认 profile。                                                                                                                                                                                                                  |
+| `agent-ex profile create <built-in> [--bin <path>] [--use]` | **物化**一个内置预设（当前：`opencode-zen-free`，零密钥的 opencode 免费模型）。不加 `--use` 只创建；加了顺带切成默认 profile。                                                                                                        |
+| `agent-ex profile set <profile> <KEY> <value>`              | 改 profile 的 env 字段，或用保留字 `executor` 改它用哪个 executor、用 `path_dirs` 声明 worker PATH 的额外目录、用 `cost` 声明计费档（`free` / `metered`）。                                                                           |
+| `agent-ex wait <task_id>`                                   | **阻塞等一个任务到终态**（或到 `needs_input`），并把 worker 的最终报告提出来。                                                                                                                                                        |
+| `agent-ex skill install`                                    | 把 dispatch skill 装到 `~/.agents/skills`（**随 npm 包分发**），并给本机存在的宿主各建一条软链。`--agent <名字>` 限定只装你点名的宿主。                                                                                               |
+| `agent-ex skill remove`                                     | 卸载：删掉宿主软链与安装的拷贝。**只删软链**，实体目录一律不碰；只要还有东西留在原地，退出码就是非 0。                                                                                                                                |
+| `agent-ex skill status`                                     | 只读：装在哪、是哪一版、哪些宿主还没链。                                                                                                                                                                                              |
 
 `doctor` 也有对应的 MCP 工具 `agent_ex_doctor`，让 agent 自己就能排错。
 
@@ -213,14 +222,14 @@ stdout 是机器可读的 `KEY=VALUE`，**退出码就是判据**：`0` 终态�
 
 ## MCP 工具
 
-| 工具 | 参数 | 返回 |
-| :--- | :--- | :--- |
-| `agent_ex_submit` | `prompt`（必填）、`project_path`、`profile`、`continue_of`、`timeout_sec`、`allow_metered` | `{ task_id, status, rounds }` |
-| `agent_ex_status` | `task_id`、`include_finished`（0.3.1+）、`limit` | 任务字段；`needs_input` 时含 `question` |
-| `agent_ex_cancel` | `task_id`（必填） | 当前状态（对终态任务幂等） |
-| `agent_ex_version` | — | `{ version, gitSha, buildTime }` |
-| `agent_ex_doctor` | `send`（可选） | 带 severity / detail / fix 的 findings |
-| `agent_ex_restart` | — | server 退出，由宿主 respawn |
+| 工具               | 参数                                                                                       | 返回                                    |
+| :----------------- | :----------------------------------------------------------------------------------------- | :-------------------------------------- |
+| `agent_ex_submit`  | `prompt`（必填）、`project_path`、`profile`、`continue_of`、`timeout_sec`、`allow_metered` | `{ task_id, status, rounds }`           |
+| `agent_ex_status`  | `task_id`、`include_finished`（0.3.1+）、`limit`                                           | 任务字段；`needs_input` 时含 `question` |
+| `agent_ex_cancel`  | `task_id`（必填）                                                                          | 当前状态（对终态任务幂等）              |
+| `agent_ex_version` | —                                                                                          | `{ version, gitSha, buildTime }`        |
+| `agent_ex_doctor`  | `send`（可选）                                                                             | 带 severity / detail / fix 的 findings  |
+| `agent_ex_restart` | —                                                                                          | server 退出，由宿主 respawn             |
 
 > 部分 MCP 宿主会再加一层前缀（如 `mcp__agent-ex__agent_ex_submit`）。
 
@@ -232,7 +241,10 @@ server 是无状态的——状态全在 `tasks.db`。`restart` 不影响在跑�
 ```jsonc
 {
   "executors": {
-    "claude":   { "bin": "/abs/path/to/claude", "extra_flags": ["--dangerously-skip-permissions"] },
+    "claude": {
+      "bin": "/abs/path/to/claude",
+      "extra_flags": ["--dangerously-skip-permissions"]
+    },
     "opencode": { "bin": "/abs/path/to/opencode", "extra_flags": ["--auto"] }
   },
   "profiles": {
@@ -255,16 +267,16 @@ server 是无状态的——状态全在 `tasks.db`。`restart` 不影响在跑�
 }
 ```
 
-| 字段 | 说明 |
-| :--- | :--- |
-| `executors.<name>.bin` | agent CLI 的位置——**裸命令名或绝对路径皆可**。 |
-| `executors.opencode.compat` | `auto`（缺省）/ `v1` / `v2`——agent-ex 怎么适配 opencode 1.x 与 2.x，见下方「opencode 适配模式」。 |
-| `profiles.<name>.env` | 传给 agent 子进程的环境变量，`{env:VAR}` 占位符在任务运行时解析。**绝不要在这里写 `PATH` / `NODE_OPTIONS` / `LD_*` / `DYLD_*`**——那是 worker 的进程启动/加载面，等价于任意代码执行。 |
-| `profiles.<name>.path_dirs` | 追加给 worker `PATH` 的**绝对**目录列表。这是扩展 worker PATH 唯一受支持的方式。`"path_dirs": []` 表示「我明确不要额外目录」（doctor 不再建议）；字段不存在表示「从未配过」（doctor 会建议补全）。 |
-| `profiles.<name>.cost` | `"free"` 或 `"metered"`——派发到这个 profile 会不会花钱。**不声明按 `metered` 处理**，所以**切到**这个 profile（当它不是当前配置的那个时）需要 `allow_metered: true`。只有你确定它真不花钱时才声明 `"free"`——doctor 会为「无法独立验证」的情况报 warn。 |
-| `notify.dry_run` | `true`（缺省）只把卡片打到 stderr，不真发。 |
-| `notify.keyword` | 追加在卡片末尾的关键词。缺省 `agent-ex`；必须与机器人侧登记的词一致。 |
-| `defaults.profile` / `defaults.timeout_sec` | 默认 profile 与单轮超时秒数。 |
+| 字段                                        | 说明                                                                                                                                                                                                                                                   |
+| :------------------------------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `executors.<name>.bin`                      | agent CLI 的位置——**裸命令名或绝对路径皆可**。                                                                                                                                                                                                         |
+| `executors.opencode.compat`                 | `auto`（缺省）/ `v1` / `v2`——agent-ex 怎么适配 opencode 1.x 与 2.x，见下方「opencode 适配模式」。                                                                                                                                                      |
+| `profiles.<name>.env`                       | 传给 agent 子进程的环境变量，`{env:VAR}` 占位符在任务运行时解析。**绝不要在这里写 `PATH` / `NODE_OPTIONS` / `LD_*` / `DYLD_*`**——那是 worker 的进程启动/加载面，等价于任意代码执行。                                                                   |
+| `profiles.<name>.path_dirs`                 | 追加给 worker `PATH` 的**绝对**目录列表。这是扩展 worker PATH 唯一受支持的方式。`"path_dirs": []` 表示「我明确不要额外目录」（doctor 不再建议）；字段不存在表示「从未配过」（doctor 会建议补全）。                                                     |
+| `profiles.<name>.cost`                      | `"free"` 或 `"metered"`——派发到这个 profile 会不会花钱。**不声明按 `metered` 处理**，所以**切到**这个 profile（当它不是当前配置的那个时）需要 `allow_metered: true`。只有你确定它真不花钱时才声明 `"free"`——doctor 会为「无法独立验证」的情况报 warn。 |
+| `notify.dry_run`                            | `true`（缺省）只把卡片打到 stderr，不真发。                                                                                                                                                                                                            |
+| `notify.keyword`                            | 追加在卡片末尾的关键词。缺省 `agent-ex`；必须与机器人侧登记的词一致。                                                                                                                                                                                  |
+| `defaults.profile` / `defaults.timeout_sec` | 默认 profile 与单轮超时秒数。                                                                                                                                                                                                                          |
 
 真实密钥永不进 `config.json`：那里只写 `{env:VAR}` 占位符，真实值放 `$AGENT_EX_HOME/.env`
 （chmod 600，server 启动时自动加载）。
@@ -305,40 +317,40 @@ cancel / timeout 杀不掉任务——静默烧 token）；`v2` 装在 1.x 上�
 agent-ex doctor --send
 ```
 
-| 飞书 `code` | 含义 |
-| :--- | :--- |
-| `0` | 已投递 |
-| `19024` | 关键词校验失败——机器人侧登记词与 `notify.keyword` 不一致 |
-| `19021` | 签名校验失败——机器人勾了「加签」，去关掉 |
-| `19001` | webhook 地址本身失效——重新复制一个 |
-| `19022` | IP 校验失败——机器人勾了「IP 白名单」 |
+| 飞书 `code` | 含义                                                     |
+| :---------- | :------------------------------------------------------- |
+| `0`         | 已投递                                                   |
+| `19024`     | 关键词校验失败——机器人侧登记词与 `notify.keyword` 不一致 |
+| `19021`     | 签名校验失败——机器人勾了「加签」，去关掉                 |
+| `19001`     | webhook 地址本身失效——重新复制一个                       |
+| `19022`     | IP 校验失败——机器人勾了「IP 白名单」                     |
 
 完整走查（建机器人、安全设置矩阵、全部错误码）：《[飞书通知详解](user-guide/notifications.md)》。
 
 ## 排错
 
-| 症状 | 多半是 |
-| :--- | :--- |
-| `agent_ex_submit` 返回 `error_code: "not_initialized"` | 这台机器没跑过 `init`。按响应里的 `next_command` 跑一次；一个 agent CLI（claude / opencode）都没装的话，加上 `--download-opencode`。 |
-| `executor "claude" bin "…" not found or not executable` | 路径不对或没 `+x`。写裸命令名时按 `process.env.PATH` 解析。 |
+| 症状                                                     | 多半是                                                                                                                                                     |
+| :------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent_ex_submit` 返回 `error_code: "not_initialized"`   | 这台机器没跑过 `init`。按响应里的 `next_command` 跑一次；一个 agent CLI（claude / opencode）都没装的话，加上 `--download-opencode`。                       |
+| `executor "claude" bin "…" not found or not executable`  | 路径不对或没 `+x`。写裸命令名时按 `process.env.PATH` 解析。                                                                                                |
 | 任务 `failed`，`error: failed to spawn runner: … ENOENT` | `bin` 所在目录里没有可执行文件。worker 的 `PATH` 由 `dirname(bin)` + `path_dirs` + 系统目录自建——`/opt/homebrew/bin` 不在其中，除非你用 `path_dirs` 声明。 |
-| `{env:VAR}` 报 `not found in process environment` | 密钥既不在 `.env` 里也没 export 到 server 进程。加到 `$AGENT_EX_HOME/.env` 后重启 server。 |
-| 飞书不推送 | `notify.dry_run` 还是 `true`；或 webhook 缺失；或机器人勾了加签（`code=19021`）。 |
-| 改了代码但行为没变 | MCP 宿主复用常驻 server 进程。重新 build 后调 `restart`，再用 `version` 核对 `gitSha`。 |
-| skill 装了但宿主没加载 | 跑 `agent-ex skill status` 看哪些宿主没链，再 `agent-ex skill install --agent <宿主>`。 |
+| `{env:VAR}` 报 `not found in process environment`        | 密钥既不在 `.env` 里也没 export 到 server 进程。加到 `$AGENT_EX_HOME/.env` 后重启 server。                                                                 |
+| 飞书不推送                                               | `notify.dry_run` 还是 `true`；或 webhook 缺失；或机器人勾了加签（`code=19021`）。                                                                          |
+| 改了代码但行为没变                                       | MCP 宿主复用常驻 server 进程。重新 build 后调 `restart`，再用 `version` 核对 `gitSha`。                                                                    |
+| skill 装了但宿主没加载                                   | 跑 `agent-ex skill status` 看哪些宿主没链，再 `agent-ex skill install --agent <宿主>`。                                                                    |
 
 ## 文档
 
-| 文档 | 内容 |
-| :--- | :--- |
-| [English README](../README.md) | 同一份指南的英文版 |
-| [配置详解](user-guide/configuration.md) | `config.json` 全部字段、密钥、模型解析、worker PATH |
-| [飞书通知详解](user-guide/notifications.md) | 建机器人、安全设置、错误码 |
-| [任务生命周期与状态机](user-guide/state-machine.md) | 状态机、续跑、`agent-ex wait` 契约 |
-| [init 详解](user-guide/init.md) | 交互式向导逐步说明 |
-| [AGENTS.md](https://github.com/wuruofan/agent-ex/blob/main/AGENTS.md) | 维护者文档：硬约束、连带改动规则 |
-| [发版流程](https://github.com/wuruofan/agent-ex/blob/main/docs/release.md) | npm 发布、MCP Registry 收录、GitHub Release |
-| [CHANGELOG.md](https://github.com/wuruofan/agent-ex/blob/main/CHANGELOG.md) | 版本历史 |
+| 文档                                                                        | 内容                                                |
+| :-------------------------------------------------------------------------- | :-------------------------------------------------- |
+| [English README](../README.md)                                              | 同一份指南的英文版                                  |
+| [配置详解](user-guide/configuration.md)                                     | `config.json` 全部字段、密钥、模型解析、worker PATH |
+| [飞书通知详解](user-guide/notifications.md)                                 | 建机器人、安全设置、错误码                          |
+| [任务生命周期与状态机](user-guide/state-machine.md)                         | 状态机、续跑、`agent-ex wait` 契约                  |
+| [init 详解](user-guide/init.md)                                             | 交互式向导逐步说明                                  |
+| [AGENTS.md](https://github.com/wuruofan/agent-ex/blob/main/AGENTS.md)       | 维护者文档：硬约束、连带改动规则                    |
+| [发版流程](https://github.com/wuruofan/agent-ex/blob/main/docs/release.md)  | npm 发布、MCP Registry 收录、GitHub Release         |
+| [CHANGELOG.md](https://github.com/wuruofan/agent-ex/blob/main/CHANGELOG.md) | 版本历史                                            |
 
 ## License
 

@@ -63,61 +63,69 @@ npx -y agent-ex-mcp@latest init
 
 ## Quick start
 
+### Let your main agent do it
+
+Paste this into the agent you are working with — it can run commands, read files, and knows where its
+own MCP config lives:
+
+```
+Install and configure the agent-ex MCP server (https://github.com/wuruofan/agent-ex):
+1. Run npx -y agent-ex-mcp@latest init --yes, adding --download-opencode if this machine has neither claude nor opencode
+2. Write the registration snippet init prints into your own MCP config, using its absolute command/args paths
+3. Run agent-ex skill install, which installs agent-ex-dispatch
+4. Call agent_ex_version to confirm the server answers, then agent_ex_doctor
+Notes: Codex needs default_tools_approval_mode = "approve" on the server's table, or every call stops for
+an allow prompt; AGENT_EX_HOME goes in the env block only when it is not the default; some clients also
+need you to trust or switch the server on in their UI.
+```
+
+### By hand
+
 ```bash
 agent-ex init
 ```
 
-`init` is interactive: it detects the agent CLIs, asks for the provider and the keys, writes
-`config.json` + `.env`, and then **prints a ready-to-paste MCP registration snippet**.
-Copy it into your MCP client config (Trae: `TRAE SOLO CN/User/mcp.json`; WorkBuddy: `~/.workbuddy/mcp.json`):
+`init` is interactive: it probes for claude / opencode, asks for the provider and the keys, writes
+`config.json` + `.env` (with neither installed it asks whether to download a pinned opencode, ~174 MB),
+and ends by printing a ready-to-paste **MCP registration snippet**. Paste it into your client's file:
 
-When **no** agent CLI is found it no longer aborts: it asks whether to download a pinned opencode
-build instead. Non-interactive form (an AI assistant can run this for you):
+| Client | Config file | Format |
+| :--- | :--- | :--- |
+| WorkBuddy | `~/.workbuddy/mcp.json` | JSON |
+| Trae SOLO CN (macOS) | `~/Library/Application Support/TRAE SOLO CN/User/mcp.json` | JSON |
+| Codex (ChatGPT desktop app) | `~/.codex/config.toml` | TOML |
+| MiniMax Code | `~/.minimax/mcp.json` | JSON |
 
-```bash
-npx -y agent-ex-mcp@latest init --yes                      # never downloads anything on its own
-npx -y agent-ex-mcp@latest init --yes --download-opencode  # downloads opencode if none is installed
-```
+Those four are the clients this server has actually been registered in; anything else that reads a
+standard `mcpServers` map takes the same block. Codex is TOML: `[mcp_servers.agent-ex]` plus
+`command` / `args` and the approval line above.
 
-`-y` is accepted as a short form of `--yes`. Keep them apart: the first `-y` in `npx -y` is npx's
-"don't ask before installing this package", the second one belongs to `agent-ex init`.
+#### The snippet
 
-> **Privacy:** on opencode's free zen models, the task prompt and the files the worker reads are
-> sent to `opencode.ai`. That free pool rotates and can rate-limit (429) — an affected task fails
-> with a readable reason instead of hanging.
-
-```jsonc
+```json
 {
   "mcpServers": {
     "agent-ex": {
-      "command": "/abs/path/to/node",          // printed by init
+      "command": "/abs/path/to/node",
       "args": ["/abs/path/to/node_modules/agent-ex-mcp/dist/server.js"]
     }
   }
 }
 ```
 
-> **Use absolute paths.** MCP clients spawn the server **without inheriting your shell `PATH`**,
-> and `node_modules/.bin` is only injected for `npm run` / `npx`. With `PATH=/usr/bin:/bin`,
-> a bare `"command": "agent-ex"` fails with `command not found`; an absolute path works.
-> `init` prints the exact absolute paths it used — just copy them.
->
-> ```bash
-> which node        # e.g. /Users/<you>/.nvm/versions/node/v24.18.0/bin/node
-> ```
->
-> **Rather not edit files?** Paste the block above into the assistant you are talking to and say
-> "add this MCP server to your own client" — it knows which file and which format to use. Two
-> things it cannot guess: Codex needs `default_tools_approval_mode = "approve"` in the server
-> table, or every tool call stops for an allow prompt (`codex exec` has no TTY and fails outright
-> — pass `--approve-for-me`); and `AGENT_EX_HOME` belongs in the env block when it is not the
-> default `~/.agent-ex`.
+Nothing but `command` and `args`: `path_dirs` / `executors` / `profiles` are `config.json` fields, not
+MCP registration, and `env` is only needed when `AGENT_EX_HOME` is not the default. Both paths **must be
+absolute** — clients spawn the server without inheriting your shell `PATH`, and what `init` prints is
+the resolved path.
 
-After that, just say "dispatch X to a background worker" in your conversation. When the task
-reaches a terminal state you get a Feishu notification (if you configured a webhook).
+### Use it
 
-`init` re-runs are **full overwrites** of `config.json` — to change a single setting use
-`agent-ex config set` / `agent-ex profile set` instead. Details:
+```
+Use agent-ex to dispatch a background worker that reads docs/plans/x.md and implements it, then wait for the terminal state and bring the report back
+```
+
+A terminal state pushes a Feishu notification (if `init` configured a webhook). `init` re-runs are
+**full overwrites** of `config.json` — change one setting with `config set` / `profile set`, or see the
 [init guide](https://github.com/wuruofan/agent-ex/blob/main/docs/user-guide/init.md).
 
 ## Recommended: the strong model thinks, the free model works
@@ -128,6 +136,10 @@ on opencode's free zen models. One command, no key, no per-token bill for the pa
 ```bash
 agent-ex profile create opencode-zen-free --use
 ```
+
+> **Privacy:** on the free zen models, the task prompt and the files the worker reads are sent to
+> `opencode.ai`. The free pool rotates and can rate-limit (429) — an affected task fails with a
+> readable reason instead of hanging.
 
 Then drive it as a **loop** rather than one giant ticket: `submit` → `agent-ex wait` → verify the
 result yourself → `submit` the next one (`continue_of` when the worker stopped at `needs_input`).
