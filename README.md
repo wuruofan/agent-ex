@@ -105,30 +105,13 @@ npx -y agent-ex-mcp@latest init --yes --download-opencode  # downloads opencode 
 > ```bash
 > which node        # e.g. /Users/<you>/.nvm/versions/node/v24.18.0/bin/node
 > ```
-
-**Codex (ChatGPT desktop app / `codex` CLI) takes TOML, not JSON**, so the snippet above does not
-apply as-is:
-
-```bash
-codex mcp add agent-ex --env AGENT_EX_HOME=/abs/path/to/agent-ex-home \
-  -- /abs/path/to/node /abs/path/to/node_modules/agent-ex-mcp/dist/server.js
-```
-
-Then put one line in the `[mcp_servers.agent-ex]` table of `~/.codex/config.toml` — without it
-**every single MCP call stops for an allow prompt**:
-
-```toml
-default_tools_approval_mode = "approve"
-```
-
-Values are `auto` (default), `prompt`, `writes` (ask only for tools the server marks read-only) and
-`approve`. agent-ex marks no tool read-only, so `writes` behaves like `prompt`. `codex exec` has no
-TTY to show the prompt at all and fails with `interactive approval is unavailable in exec mode` —
-same fix, or `--approve-for-me` for a one-off run.
-
-**MiniMax Code reads the same JSON** as the snippet above — the file is `~/.minimax/mcp.json`,
-with the same `mcpServers` map. Entries the app manages itself also carry `"type": "stdio"`,
-`"enabled"` and `"configured"`; the absolute `node` + `server.js` paths are what matters.
+>
+> **Rather not edit files?** Paste the block above into the assistant you are talking to and say
+> "add this MCP server to your own client" — it knows which file and which format to use. Two
+> things it cannot guess: Codex needs `default_tools_approval_mode = "approve"` in the server
+> table, or every tool call stops for an allow prompt (`codex exec` has no TTY and fails outright
+> — pass `--approve-for-me`); and `AGENT_EX_HOME` belongs in the env block when it is not the
+> default `~/.agent-ex`.
 
 After that, just say "dispatch X to a background worker" in your conversation. When the task
 reaches a terminal state you get a Feishu notification (if you configured a webhook).

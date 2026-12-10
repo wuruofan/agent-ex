@@ -101,29 +101,12 @@ npx -y agent-ex-mcp@latest init --yes --download-opencode  # 没有 CLI 时才�
 > ```bash
 > which node        # 例如 /Users/<you>/.nvm/versions/node/v24.18.0/bin/node
 > ```
-
-**Codex（ChatGPT 桌面 app / `codex` CLI）读的是 TOML，不是 JSON**，上面那段不能照抄：
-
-```bash
-codex mcp add agent-ex --env AGENT_EX_HOME=/abs/path/to/agent-ex-home \
-  -- /abs/path/to/node /abs/path/to/node_modules/agent-ex-mcp/dist/server.js
-```
-
-再往 `~/.codex/config.toml` 的 `[mcp_servers.agent-ex]` 表里加一行 —— 不加的话
-**每次 MCP 工具调用都会弹一次 allow 询问**：
-
-```toml
-default_tools_approval_mode = "approve"
-```
-
-取值有 `auto`（默认）、`prompt`、`writes`（只对「服务端没标只读」的工具询问）和 `approve`。
-agent-ex 没有给任何工具打只读标记，所以在这里 `writes` 等于 `prompt`。另外 `codex exec`
-非交互、根本弹不出询问框，会直接报 `interactive approval is unavailable in exec mode` —— 解法同上，
-或单次运行加 `--approve-for-me`。
-
-**MiniMax Code 与上面那段 JSON 同一套**，文件是 `~/.minimax/mcp.json`，同样是 `mcpServers` 映射。
-它自己管理的条目还会带 `"type": "stdio"`、`"enabled"`、`"configured"` 几个字段；
-真正起作用的是 `node` 与 `server.js` 的**绝对路径**。
+>
+> **不想改文件？** 把上面那段贴给你正在对话的主 Agent，说一句「把它配到你自己的 MCP 客户端里」
+> —— 它知道你那个客户端该写哪个文件、用 JSON 还是 TOML。它猜不到的只有两件事：Codex 要在
+> server 表里加 `default_tools_approval_mode = "approve"`，否则每次工具调用都停下来问 allow
+> （`codex exec` 没有 TTY，会直接失败，改加 `--approve-for-me`）；以及 `AGENT_EX_HOME` 不是默认
+> 的 `~/.agent-ex` 时要写进 env 块。
 
 之后在对话里说「把 X 派给后台 worker」即可；任务到达终态会推飞书通知（`init` 里配过 webhook 的话）。
 
