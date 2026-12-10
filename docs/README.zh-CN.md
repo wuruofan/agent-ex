@@ -35,6 +35,10 @@
 ## 要求
 
 - Node.js **>= 22.5**（server 与 runner 都要用 `node:sqlite`）
+- **macOS 或 Linux。** Windows **暂不支持** —— runner 依赖 POSIX 的进程语义（`command -v`、
+  负 pid 的 `kill`、不起 shell 直接 spawn `.cmd` 垫片）。Linux x64 每次推送都在 CI 里跑全套用例，
+  外加真 opencode 1.x / 2.x 二进制的契约；macOS arm64 是开发平台。其它 POSIX 目标
+  （macOS x64、Linux arm64）按说能跑，但不在 CI 里。
 - 本地已安装要用的 agent CLI（`claude` 或 `opencode`）。**两个都没装也可以**：`init` 会问你要不要
   下载一份 opencode（~174 MB，MIT 许可，装到 `$AGENT_EX_HOME/runtime/`），并配成 zen 免费模型档
   —— 不需要任何 API key 就能跑起来。
@@ -116,6 +120,10 @@ default_tools_approval_mode = "approve"
 agent-ex 没有给任何工具打只读标记，所以在这里 `writes` 等于 `prompt`。另外 `codex exec`
 非交互、根本弹不出询问框，会直接报 `interactive approval is unavailable in exec mode` —— 解法同上，
 或单次运行加 `--approve-for-me`。
+
+**MiniMax Code 与上面那段 JSON 同一套**，文件是 `~/.minimax/mcp.json`，同样是 `mcpServers` 映射。
+它自己管理的条目还会带 `"type": "stdio"`、`"enabled"`、`"configured"` 几个字段；
+真正起作用的是 `node` 与 `server.js` 的**绝对路径**。
 
 之后在对话里说「把 X 派给后台 worker」即可；任务到达终态会推飞书通知（`init` 里配过 webhook 的话）。
 

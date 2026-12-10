@@ -38,6 +38,11 @@ Three collaboration shapes — all of them are just a different `submit` prompt,
 ## Requirements
 
 - Node.js **>= 22.5** (the server and the runner both use `node:sqlite`)
+- **macOS or Linux.** Windows is **not supported yet** — the runner assumes POSIX process
+  semantics (`command -v`, negative-pid `kill`, and spawning `.cmd` shims without a shell).
+  Linux x64 is verified in CI on every push (the whole suite, plus the opencode 1.x / 2.x
+  contract against real binaries); macOS arm64 is the platform it is developed on. Other
+  POSIX targets (macOS x64, Linux arm64) should work but are not in CI.
 - A local agent CLI — `claude` or `opencode`. **If you have neither**, `init` offers to download
   opencode for you (~174 MB, MIT licence, into `$AGENT_EX_HOME/runtime/`) and configure it against
   opencode's free zen models, so no API key is needed to get started.
@@ -120,6 +125,10 @@ Values are `auto` (default), `prompt`, `writes` (ask only for tools the server m
 `approve`. agent-ex marks no tool read-only, so `writes` behaves like `prompt`. `codex exec` has no
 TTY to show the prompt at all and fails with `interactive approval is unavailable in exec mode` —
 same fix, or `--approve-for-me` for a one-off run.
+
+**MiniMax Code reads the same JSON** as the snippet above — the file is `~/.minimax/mcp.json`,
+with the same `mcpServers` map. Entries the app manages itself also carry `"type": "stdio"`,
+`"enabled"` and `"configured"`; the absolute `node` + `server.js` paths are what matters.
 
 After that, just say "dispatch X to a background worker" in your conversation. When the task
 reaches a terminal state you get a Feishu notification (if you configured a webhook).
