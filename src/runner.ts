@@ -19,6 +19,7 @@ import { sendFeishuCard, buildFeishuCard } from "./notifier.js";
 import { dbPath, drainDir, drainMarkerPath } from "./paths.js";
 import { killTree } from "./proc-tree.js";
 import { attachAgent, detachAgent, installFatalAgentCleanup, killAgentTreeSync, terminateAgentTree } from "./agent-guard.js";
+import { terminalFailureText } from "./failure-text.js";
 
 const MAX_ROUNDS = 5;
 /**
@@ -729,11 +730,13 @@ async function main(): Promise<void> {
       finalize(store, task, "needs_input", { question: trunc(question), result: trunc(finalText) }, cfg);
     }
   } else if (o.resultIsError) {
-    finalize(store, task, "failed", { error: trunc(withStandaloneContext(standaloneAppended, o.code, o.stderrTail || finalText || "agent reported error")), result: trunc(finalText) }, cfg);
+    // worker 自己报了原因 ⇒ 文案原样带出，不套 compat 提示（判据见 failure-text.ts）：
+    // 2026-12-09 实测把「free 额度耗尽」误标成「这个 bin 可能是 1.x」。
+    finalize(store, task, "failed", { error: trunc(terminalFailureText(o, standaloneAppended)), result: trunc(finalText) }, cfg);
   } else if (o.code === 0 && finalText) {
     finalize(store, task, "completed", { result: trunc(finalText) }, cfg);
   } else {
-    finalize(store, task, "failed", { error: trunc(withStandaloneContext(standaloneAppended, o.code, o.stderrTail || `agent exited with code ${o.code ?? "?"}`)) }, cfg);
+    finalize(store, task, "failed", { error: trunc(terminalFailureText(o, standaloneAppended)) }, cfg);
   }
 }
 
@@ -805,21 +808,6 @@ function compatProbeFailureMessage(
     return `opencode compat probe timed out after ${timeoutMs}ms for bin "${bin}" (raise it with AGENT_EX_OPENCODE_PROBE_TIMEOUT_MS). ${escape}`;
   }
   return `opencode compat probe failed for bin "${bin}" ("${bin} run --help" exited non-zero or printed nothing): ${tail}. ${escape}`;
-}
-
-/**
- * compat 追加了 `--standalone` 之后的非 0 退出：文案**自带旗标上下文**（spec §5.5.1）。
- *
- * 为什么不能靠 CLI 原文：1.x 拒绝该 flag 时只是「打帮助 + exit 1」，而 `stderrTail` 只留末 2048B
- * ⇒ 帮助的首行（`opencode run [message..]`）被截掉，落进 error 的是选项列表的中段残片，
- * 既没有 "opencode run" 也没有 "unknown option" 字样（1.x 全文里根本没有这类措辞）。
- */
-function withStandaloneContext(standaloneAppended: boolean, code: number | null, tail: string): string {
-  if (!standaloneAppended || code === 0) return tail;
-  return (
-    `opencode exited ${code ?? "?"} after "--standalone" was appended — this bin may be 1.x, which rejects it ` +
-    `(set AGENT_EX_OPENCODE_COMPAT=v1 / agent-ex config set executors.opencode.compat v1 to skip probing): ${tail}`
-  );
 }
 
 /**

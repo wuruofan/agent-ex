@@ -75,6 +75,26 @@ describe("opencode executor", () => {
     expect(ev?.quotaWarning?.message).toContain("Free usage limit reached");
   });
 
+  // 2026-12-09 真实样本（task_mxg0dvru_5ee6f0，opencode 2.4.4 免费池耗尽，跑了 14 分钟后撞上）。
+  // 与上一条的区别：2.x 的状态码是**扁平的 `error.status`**，不在 `error.data` 下 ⇒ 旧实现只能靠
+  // 措辞兜底；措辞一变（或本地化）状态码就丢了。
+  it("2.x 扁平 error.status=429 能取出状态码（不再只靠措辞兜底）", () => {
+    const ev = ex.parseEvent(JSON.stringify({
+      type: "error",
+      sessionID: "ses_da591490effer6fcw0zUdnNtDO",
+      error: {
+        type: "provider.free-limit",
+        message: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.",
+        status: 429,
+        response: { body: "{\"type\":\"error\",\"error\":{\"type\":\"FreeUsageLimitError\"}}" },
+        retryAfterMs: 47599000,
+      },
+    }));
+    expect(ev?.result?.isError).toBe(true);
+    expect(ev?.result?.text).toContain("Free usage limit reached");
+    expect(ev?.quotaWarning?.status).toBe(429);
+  });
+
   it("builds first-run command: opencode run --format json + extra flags，且不含 --prompt", () => {
     const cmd = ex.buildCommand("/usr/local/bin/opencode", ["--auto"]);
     expect(cmd[0]).toBe("/usr/local/bin/opencode");

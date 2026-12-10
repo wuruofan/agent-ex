@@ -90,8 +90,12 @@ export const opencodeExecutor: Executor = {
       const message = typeof data?.message === "string" ? data.message
         : typeof err?.message === "string" ? err.message
           : typeof o.message === "string" ? o.message : "";
+      // 状态码三处都可能有：claude 系在 `error.data.statusCode`；opencode 2.x 实测是
+      // **扁平的 `error.status`**（2026-12-09 free 额度耗尽样本：`"error":{"type":"provider.free-limit",
+      // "status":429,…}`）⇒ 只读 data.* 会漏掉，配额识别就只能靠措辞兜底。
       const status = typeof data?.statusCode === "number" ? data.statusCode
-        : typeof data?.status === "number" ? data.status : undefined;
+        : typeof data?.status === "number" ? data.status
+          : typeof err?.status === "number" ? err.status : undefined;
       const ev = withSession({ result: { text: message, isError: true, subtype: "error" } });
       // 识别规则见 executors/quota.ts（claude / opencode 共用一份）。
       // ⚠️ opencode 免费档额度耗尽时的措辞是 "Free usage limit reached."（usage limit / reached），

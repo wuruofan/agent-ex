@@ -170,6 +170,35 @@
 > 结论：**2.x 下不要用日志判断终态**。日志通道在 2.x 上三重不匹配（见 §5），而 stdout 是完整、
 > 结构化、带退出码的。日志只在 1.x 下才是唯一通道。
 
+#### 4.1.1 真实配额耗尽（免费池）：`status` 在 `error.status`，不是 `error.data`（✅ 实测 2026-12-09）
+
+之前一直缺的样本补上了。`task_mxg0dvru_5ee6f0`（2026-12-09 18:52，`opencode-zen-free`，2.4.4）：
+worker 正常跑了 **14 分钟**（约 200 次工具调用）后，免费池耗尽，stdout 立刻给了终态事件、`exit 1`：
+
+```json
+{"type":"error","sessionID":"ses_da591490effer6fcw0zUdnNtDO",
+ "error":{"type":"provider.free-limit",
+          "message":"Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.",
+          "status":429,
+          "response":{"body":"{\"type\":\"error\",\"error\":{\"type\":\"FreeUsageLimitError\",…}}"},
+          "retryAfterMs":47599000}}
+```
+
+同一秒厂商日志里也有一条 `level=ERROR message="Failed to drain Session" cause="AI.Error: Free usage limit reached … AI.Error.QuotaExceeded"`，
+`sessionID` 相同。两条通道都有，但**日志那条 agent-ex 的 watcher 不认**（`parseErrorLogLine` 只认
+`message="stream error"`）——无所谓，stdout 已经够了，这也是 §4.1 结论的又一次印证。
+
+三条对集成方有用的细节：
+
+1. **状态码位置变了**：1.x / claude 系是 `error.data.statusCode`，2.x 这里是**扁平的 `error.status`**。
+   agent-ex 旧实现只读 `data.*` ⇒ 状态码取不到，配额识别退化成靠措辞 `/usage limit/i` 兜底
+   （2026-12-09 已改成三处都读，`tests/executors-opencode.test.ts` 用这条真实事件钉住）。
+2. **`retryAfterMs` 给出了明确的冷却时长**：这次是 47 599 000 ms ≈ **13.2 小时**。所以「429 就等 30 s
+   重试」在这条路径上是错的——免费池是按天锁的。runner 当时没有重试（`isTransientError` 不认这句文案），
+   结果符合预期，但**仍是巧合而非设计**（与 §12.1 R3 同一条）。
+3. **失败来得晚、且没有降级**：跑了 14 分钟的工作量在撞限那一刻直接终止，任务落 `failed`，
+   `files_changed` 只留已落盘的部分（本例是只读任务，为空）。
+
 ### 4.2 `execute`：Code Mode 运行时（1.x 从不暴露，2.x 会主动调用；✅ 实测 2026-12-09）
 
 这是两版工具面上**唯一新增的能力**（`bash`→`shell` 只是改名，`read`/`write`/`edit` 未变），
@@ -403,10 +432,10 @@ timestamp=2026-12-05T07:21:31.629Z level=ERROR run=abbc9347 message="Failed to d
 
 ## 9. 未验证清单（别当事实用）
 
-1. **2.x 真的把免费额度耗尽**时的端到端形态。已知：错误走 stdout 的 `type:"error"`（✅ 用不通的
-   endpoint 验过同一路径），2.x 二进制里有 `"Free usage limit reached."` 的映射文案（✅ 提取到）。
-   未验证的是：这条配额错误**是否也带 `provider.response` / `statusCode:429`**，以及是否同样先退避
-   11 次。可用 `{env:}` 换成无效 key 或等额度自然耗尽来补测。
+1. ~~**2.x 真的把免费额度耗尽**时的端到端形态~~ ✅ **2026-12-09 实测**（`task_mxg0dvru_5ee6f0`）：
+   stdout 给 `type:"error"` + `error.type="provider.free-limit"` + `status:429` + `retryAfterMs≈13.2h`，
+   `exit 1`，**没有**先退避 11 次（那条退避只属于 `provider.transport`）。剩下的只有「不同厂商/不同
+   档位的配额文案是否同形」这类长尾，见 §4.1.1。
 2. 共享 service 是否存在「client env 透传」机制（文档口径：没有）。
 3. 2.x `--standalone` 下 DB 并发写的规模上限（只压到 3 并发）。
 4. 2.x 是否还能关闭插件（`--pure` / `OPENCODE_DISABLE_DEFAULT_PLUGINS` 的替代）。

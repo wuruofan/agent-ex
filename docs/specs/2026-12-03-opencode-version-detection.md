@@ -763,17 +763,18 @@ const standalone = compat === "v2" ? true : compat === "v1" ? false : probed ===
 ## 12. 上线门槛（compat 落地 / 自举切 2.x 之前必须跑通）
 
 compat 只解决 argv。**它单独落地会打开一条「半校准」的 2.x 路径**：任务能跑，但观测面还没跟上。
-下面三条是当初列的门槛，现状各不相同（1 已完成 / 2 只到解析层 / 3 已否决）⇒ **切默认路径（自举
-bump，Phase 2）前必须先补的是 §12.1 的 R1 与 R2 的实证，而不是 watcher 适配**：
+下面三条是当初列的门槛，现状各不相同（1 已完成 / 2 ✅ 2026-12-09 已用真实样本补齐 / 3 已否决）；
+原先挡在 Phase 2 前的 R1、R2 两项实证也都已落地（R1 ✅ 全验、R2 ① ✅ 实测否定、② 当前不可达）：
 
 1. **2.x 事件解析校准**：存 `tests/fixtures/opencode-events-2.4.4.jsonl` 并把 `2.4.4` 加进
    `OPENCODE_CALIBRATED`（按 `opencode-runtime.ts` 头注释的 bump 三步）。
    否则 doctor 会一直报「未校准」，而用户已经真的在跑 2.x 了。
-2. **配额 / 错误识别复核**（⚠️ 只核了识别层，**真实配额耗尽未实测**，2026-12-05）：2.x 的错误事件确实
-   没有 `statusCode`（样本是 transport 失败与 model 不存在），但 `isQuotaSignal` 有措辞兜底
-   `/usage limit/i`，而 2.x 二进制里保留了 `"Free usage limit reached."` 的映射文案 ⇒ **解析层**的措辞
-   判据成立，已加测试钉住。⚠️ 这是**类推**：只证明了「配额文案出现在 stdout `type:"error"` 时认得出」，
-   不能据此断言真实配额耗尽一定会走这条路（见 §12.1 R1）。
+2. **配额 / 错误识别复核** ✅ **2026-12-09 真实样本已验**：`task_mxg0dvru_5ee6f0`（免费池耗尽，跑满
+   14 分钟后撞上）的 stdout 是 `{"type":"error","error":{"type":"provider.free-limit","status":429,
+   "retryAfterMs":47599000,…}}`，`exit 1`、**无** 11 次退避（那条退避只属于 `provider.transport`）。
+   ⚠️ 同时挖出一个解析缺陷：2.x 的状态码是**扁平的 `error.status`**，旧实现只读 `error.data.statusCode`
+   ⇒ 只能靠措辞 `/usage limit/i` 兜底；已改成三处都读，并用这条真实事件加测试钉住。
+   详见 [`../research/opencode-1x-vs-2x.md`](../research/opencode-1x-vs-2x.md) §4.1.1。
 3. **~~外部日志 watcher 适配 2.x~~ 已否决（范围限定于已采样的失败类型）**：原判「2.x 静默挂死」在
    transport / model 不存在两类样本上不成立——2.x 的失败直接走 stdout 的 `type:"error"` 事件（`exit 1`），
    `parseEvent` 已能识别，watcher 在 2.x 上失效即可。兼容 2.x 的日志行属于重复 stdout 已有的信息，
@@ -796,7 +797,7 @@ bump，Phase 2）前必须先补的是 §12.1 的 R1 与 R2 的实证，而不�
 
 | # | 风险 | 现状与缓解 |
 |---|---|---|
-| R1 | **2.x 真实配额耗尽未实测** | 只证明了解析层认得配额文案。若真实配额耗尽不走 stdout error，而 watcher 在 2.x 上又是有意失效的 ⇒ **没有兜底观测面**：首轮无输出退到 600s 首步看门狗，运行中途静默退到全局超时。 |
+| R1 | ~~**2.x 真实配额耗尽未实测**~~ ✅ **2026-12-09 已取证** | 真实样本（`task_mxg0dvru_5ee6f0`）：免费池耗尽后 stdout 直接给 `type:"error"` + `error.type="provider.free-limit"` + `status:429` + `retryAfterMs≈13.2h`，`exit 1`。⇒ **观测面成立**，不需要 watcher 兜底；「首轮无输出退到 600s 看门狗」那条担忧在这条路径上不适用（失败发生在运行中，stdout 一路有输出）。遗留：① 解析器曾漏读扁平的 `error.status`（已修 + 测试钉住）；② `retryAfterMs` 目前只到日志、没进卡片与任务 error（见 PROGRESS）。 |
 | R2 | **2.x 的 `files_changed` 可能偏小，两条独立成因** | ① ~~`run` 在后台脚本还在写时退出~~ **2026-12-09 实测否定**：`shell` 超过 120 s 会转后台（返回 shell ID + PID），但 `run` **不退出**，而是发一条 `background_wait` 事件挂在那里等，命令做完再开新 step；样本 `task_mxfrb1zw_b42d60`（`sleep 200`）本轮墙钟 203 s、`completed`、0 残留、文件写于收尾前 3 s。⇒ 真实代价反过来了：**后台命令悄悄延长本轮墙钟，且 `background_wait` 期间 stdout 零输出**，命令逼近 `timeout_sec` 时会撞本轮超时被 `killTree` 连坐（cancel 路径 2026-12-09 实测连坐成功——`late3.txt` 始终未出现、opencode 自己的 shutdown 报告 `Still pending: … opencode.exe serve`、shell 输出文件 0 字节；timeout 走同一套 `killTree(child.pid)` 但未单独跑样本，见 [`../research/opencode-1x-vs-2x.md`](../research/opencode-1x-vs-2x.md) §4.4）。② 新增的 `execute` 工具（`input.code`，见 [`../research/opencode-1x-vs-2x.md`](../research/opencode-1x-vs-2x.md) §4.2）。⚠️ **2026-12-09 实测把 ② 的严重性降级**：`execute` 的事件里带 `state.metadata.metadata.toolCalls[]`（内部 `tools.*` 调用可读，不是黑盒），且本机 Code Mode 目录 16 个工具里**没有任何读写/shell 工具**，`tools.write` 返回 `Unknown tool 'write'.`，`Bun`/`process` 均未暴露 ⇒ **今天它写不了文件，`files_changed` 不会因此失真**。暴露面仅是「上游将来把写工具放进目录 / 开启 full 模式」。届时正确修法是读 `toolCalls[*].input` 并在 `truncated` 时降级，**不是**用正则啃 `code`（早先那条「正则必假阳性」的推断已作废）。 |
 | R3 | **2.x 失败时延与重试语义和 1.x 不同** | 2.x 内建 11 次退避 ≈86s 才吐终态 error；`isTransientError` 不含 `ECONNREFUSED` ⇒ 2.x 的 transport 失败不触发 runner 的 3 次重试；配额文案也不在重试列表。结果符合「额度不重试」的意图，但是**巧合而非设计**。 |
 | R4 | **每轮一次探测子进程** | 缓存只在进程内有效，runner 是**每轮一进程**（续跑 `needs_input` 会新起 runner，`src/tools/submit.ts:240-246`）⇒ `auto` 下每轮付一次 `bin run --help`（超时上限 5s），多轮任务付 N 次。可接受；wrapper 用户会从「能跑」变成「每轮 failed」，需 `compat=v1`，README 与 §11 已写。 |
