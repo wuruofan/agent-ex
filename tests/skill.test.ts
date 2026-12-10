@@ -908,8 +908,13 @@ describe("原子替换与失败路径", () => {
    * realpath 退化成字面比较 ⇒ 绕过拦截 ⇒ 在 canonical 内建出自指环。
    */
   it("--target 用 canonical 的别名路径（canonical 尚不存在）⇒ 拒绝", async () => {
-    // userHome 在 tmpdir 下；macOS 上 tmpdir 的真实路径是 /private/var/... ⇒ 天然是别名
-    const aliasHome = realpathSync(userHome);
+    // 别名必须**自己造**，不能指望平台赠送：macOS 的 tmpdir（/var → /private/var）天然是别名，
+    // Linux 的 /tmp 就是真实路径 ⇒ 旧写法 `expect(realpathSync(userHome)).not.toBe(userHome)`
+    // 在 Linux 上恒红（2026-12-10 CI 首跑就是这么红的）。
+    // 显式建一个软链当别名，语义与原来一致，两个平台都成立，而且更接近真实场景（用户家目录被软链）。
+    const aliasHome = join(root, "home-alias");
+    symlinkSync(userHome, aliasHome, "dir");
+    expect(realpathSync(aliasHome)).toBe(realpathSync(userHome));
     expect(aliasHome).not.toBe(userHome);
     const aliasCanonical = join(aliasHome, ".agents/skills/agent-ex-dispatch");
     const { confirm } = recorder();
