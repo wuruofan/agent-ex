@@ -218,6 +218,26 @@ async function waitForTerminal(id: string, timeoutMs = 25_000): Promise<string> 
   throw new Error(`timeout (${timeoutMs}ms) waiting terminal state for ${id}`);
 }
 
+/**
+ * 等 `notify_failed` 落成 true。
+ *
+ * 为什么不能「等到终态就立刻读」：runner 的 finalize 是**先**把状态 transition 到终态、
+ * **再**发终态卡、失败时 patch 这个字段（发卡是异步 I/O，不能让终态等它）
+ * ⇒ 「终态可见」与「notify_failed 已写」之间有一个窗口。
+ * 2026-12-10 Linux CI 实测到这条竞态：读赢了 ⇒ 断言红，而产品行为完全正确
+ * （DB 里最终是 true，只是晚几十毫秒）。
+ */
+async function waitForNotifyFailed(id: string, timeoutMs = 10_000): Promise<boolean> {
+  const db = join(home, "tasks.db");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const t = openStore(db).getTask(id) as { notify_failed?: boolean } | undefined;
+    if (t?.notify_failed) return true;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return false;
+}
+
 async function waitForPidfile(path: string, timeoutMs = 15_000): Promise<number> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -793,8 +813,8 @@ suite("integration: 通知的 webhook 解析失败", () => {
     const r = await submit({ prompt: "broken webhook", project_path: home });
     const id = (r as { task_id: string }).task_id;
     expect(await waitForTerminal(id, 15_000)).toBe("completed");
-    const t = openStore(join(home, "tasks.db")).getTask(id) as { notify_failed: boolean };
-    expect(t.notify_failed).toBe(true);
+    // notify_failed 得「等」而不是「读到终态就读它」：两者不是一个瞬间（见 waitForNotifyFailed）
+    expect(await waitForNotifyFailed(id)).toBe(true);
   }, 30_000);
 
   it("配额告警的 webhook 解析失败 ⇒ runner 不能崩，任务要走到终态", async () => {
