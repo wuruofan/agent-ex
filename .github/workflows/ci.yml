@@ -3,9 +3,14 @@ name: CI
 # 唯一的持续验证面。在此之前全部验证都发生在开发机上（macOS），
 # 仓库里没有任何 CI —— Linux 是否等价于「未验证」而不是「应该没问题」。
 #
-# 这套测试**不需要真实 agent CLI**：集成测试用 inline fake agent（tests/integration.test.ts），
-# 所以 ubuntu-latest 能覆盖 runner / store / wait / compat / 进程树清理的全部逻辑。
-# 需要真 agent 的路径（compat 探测、真实 2.x 跑批）仍然只能在装了 Claude Code / opencode 的机器上验。
+# 两个 job，两种性质，别混：
+#   linux              L1：agent-ex 自己的逻辑 × Linux，**不需要真实 agent CLI**
+#                      （集成测试用 inline fake agent，见 tests/integration.test.ts）
+#   opencode-contract  L2：agent-ex × **真的** opencode 二进制（1.x / 2.x）× Linux
+#                      验的是「探测 → 决策 → 体检」这条跨版本契约，脚本见 scripts/contract-opencode.mjs
+#
+# 仍然不在 CI 里的：L3 —— opencode 自己的真调用（要凭据 / 配额），
+# 以及 Claude Code 相关的任何真跑批。
 
 on:
   push:
@@ -56,3 +61,47 @@ jobs:
       # 冒烟：断言 6 个生产工具齐全、TEST ONLY 工具未暴露（与单元测试无关的第二道闸）。
       - name: Smoke stdio
         run: node scripts/smoke-stdio.mjs
+
+  opencode-contract:
+    # L2。上面那个 job 里所有 executor 行为都被 fake agent 替掉了 ⇒ 「1.x 的 help 在 stderr、
+    # 2.x 的 --standalone 在 stdout」这类**跨版本事实**在 CI 里一次都没被真的碰过。
+    # 这个 job 装两版真包来碰它。
+    #
+    # 版本钉在这一个地方（job env）：脚本只断言「大版本对不对」，具体小版本由这里决定。
+    # 1.x = `opencode-ai`（已停更，停在 1.19.6）；2.x = `@opencode/cli`（另一个包名）。
+    name: opencode contract / linux / 1.x + 2.x
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OC1_VERSION: "1.19.6"
+      OC2_VERSION: "2.4.4"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # 脚本 import 的是 dist/（与生产同一份产物），所以必须先构建。
+      - name: Build
+        run: npm run build
+
+      # 装到 $RUNNER_TEMP：不写全局 PATH、不污染 checkout 的 node_modules。
+      # --prefix 只建 node_modules/（不生成 package.json），删目录即卸载。
+      - name: Install opencode ${{ env.OC1_VERSION }} and ${{ env.OC2_VERSION }}
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/oc1" --no-save --no-audit --no-fund "opencode-ai@${OC1_VERSION}"
+          npm install --prefix "$RUNNER_TEMP/oc2" --no-save --no-audit --no-fund "@opencode/cli@${OC2_VERSION}"
+          "$RUNNER_TEMP/oc1/node_modules/.bin/opencode" --version
+          "$RUNNER_TEMP/oc2/node_modules/.bin/opencode" --version
+
+      - name: Contract
+        run: |
+          node scripts/contract-opencode.mjs \
+            "$RUNNER_TEMP/oc1/node_modules/.bin/opencode" \
+            "$RUNNER_TEMP/oc2/node_modules/.bin/opencode"

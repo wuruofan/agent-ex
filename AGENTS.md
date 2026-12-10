@@ -19,7 +19,11 @@
 - Build: `npm run build`（`tsc` → `dist/`，附带生成 `dist/build-meta.json`）
 - 单元 + 集成：`npm test`（Vitest，含 integration）· 单独跑集成 `npm run test:integration` · 类型检查 `npm run typecheck`
 - 冒烟：`node scripts/smoke-stdio.mjs [server.js 路径]`（默认本仓库 `dist/`）——断言 6 个生产工具齐全、TEST ONLY 工具未暴露
-- CI：`.github/workflows/ci.yml` —— `ubuntu-latest` / node 24，Install → Build → Test → Smoke。
+- 跨版本契约（L2）：`npm run contract:opencode -- <1.x-bin> <2.x-bin>`（先 `npm run build`）——
+  拿**真** opencode 二进制验「probeCompat 判 v1/v2 → buildResolvedArgv 带不带 `--standalone` → doctor 在 auto/pin 两态下各自的行为」，
+  外加一个「bin 起不来时 doctor 必须报 error」的负控。**别塞进 `npm test`**：单元/集成的前提是不需要真 CLI
+- CI：`.github/workflows/ci.yml` —— 两个 job：`linux`（L1，`ubuntu-latest` / node 24，Install → Build → Test → Smoke）
+  与 `opencode-contract`（L2，装 `opencode-ai` 1.19.6 + `@opencode/cli` 2.4.4 后跑上面的脚本）。
   **别在没有 `dist/` 的机器上只跑 `npm test`**：集成测试找不到 `dist/runner.js` 会整组 `describe.skip`，
   结果是「绿但什么都没验」。workflow 里 Build 必须在 Test 之前，顺序别调
 - 开发模式：`npm run server`（`tsx src/server.ts`）· `npm run init`（`tsx src/init.ts`）
@@ -44,7 +48,7 @@
   - `opencode-compat.ts` — opencode 1.x/2.x 的**能力探测**层（跑 `bin run --help` 找 `--standalone`；持 `child_process`，**只允许动态 import**：runner 的任务分支、doctor 的体检分支。纯函数与 argv 落点在 `executors/opencode.ts`，别混）
   - `pkg-version.ts` — `packageVersion()`：所有「让用户照抄 `npx agent-ex-mcp@X …`」处的**唯一**版本来源（`submit` 的 `next_command` 与 `init` 打印的安装命令共用；别写 `@latest`）
 - `tests/` — Vitest；`integration.test.ts` 真起 runner 跑完整生命周期
-- `scripts/` — 构建与冒烟脚本
+- `scripts/` — 构建、冒烟与跨版本契约脚本（`contract-opencode.mjs` = L2，见 Setup & test）
 - `.github/workflows/ci.yml` — 唯一的持续验证面（Linux）。本机是 macOS，没有它就只有「单机验证」
 - `docs/` — 文档（分工见「落点地图」）
 - `skills/agent-ex-dispatch/` — dispatch skill（**随 npm 包分发**；开发时用 `./scripts/install-skill.sh` 软链）
