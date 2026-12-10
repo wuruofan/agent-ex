@@ -1,0 +1,58 @@
+name: CI
+
+# 唯一的持续验证面。在此之前全部验证都发生在开发机上（macOS），
+# 仓库里没有任何 CI —— Linux 是否等价于「未验证」而不是「应该没问题」。
+#
+# 这套测试**不需要真实 agent CLI**：集成测试用 inline fake agent（tests/integration.test.ts），
+# 所以 ubuntu-latest 能覆盖 runner / store / wait / compat / 进程树清理的全部逻辑。
+# 需要真 agent 的路径（compat 探测、真实 2.x 跑批）仍然只能在装了 Claude Code / opencode 的机器上验。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    # 只跑一个 Node 版本：本机开发用 24，先把「平台」这一个变量隔离出来。
+    # 要覆盖 engines 下限（>=22.5）再加上 "22" 即可，但那会混入第二个变量（Node 版本），
+    # 首次跑红时无法区分是 Linux 差异还是版本差异。
+    name: linux / node 24
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Environment
+        run: |
+          uname -a
+          node -v
+          npm -v
+
+      - name: Install
+        run: npm ci
+
+      # 必须先构建：集成测试直接跑 dist/runner.js（生产同款路径），
+      # 缺 dist 时整组会安静 skip —— 那样 CI 是绿的，但什么都没验。
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+      # 冒烟：断言 6 个生产工具齐全、TEST ONLY 工具未暴露（与单元测试无关的第二道闸）。
+      - name: Smoke stdio
+        run: node scripts/smoke-stdio.mjs

@@ -19,6 +19,9 @@
 - Build: `npm run build`（`tsc` → `dist/`，附带生成 `dist/build-meta.json`）
 - 单元 + 集成：`npm test`（Vitest，含 integration）· 单独跑集成 `npm run test:integration` · 类型检查 `npm run typecheck`
 - 冒烟：`node scripts/smoke-stdio.mjs [server.js 路径]`（默认本仓库 `dist/`）——断言 6 个生产工具齐全、TEST ONLY 工具未暴露
+- CI：`.github/workflows/ci.yml` —— `ubuntu-latest` / node 24，Install → Build → Test → Smoke。
+  **别在没有 `dist/` 的机器上只跑 `npm test`**：集成测试找不到 `dist/runner.js` 会整组 `describe.skip`，
+  结果是「绿但什么都没验」。workflow 里 Build 必须在 Test 之前，顺序别调
 - 开发模式：`npm run server`（`tsx src/server.ts`）· `npm run init`（`tsx src/init.ts`）
 - 装 dispatch skill（可选）: `./scripts/install-skill.sh`
 - 新增行为一律补测试，参考同目录 `*.test.ts` 写法；提交前全绿
@@ -42,6 +45,7 @@
   - `pkg-version.ts` — `packageVersion()`：所有「让用户照抄 `npx agent-ex-mcp@X …`」处的**唯一**版本来源（`submit` 的 `next_command` 与 `init` 打印的安装命令共用；别写 `@latest`）
 - `tests/` — Vitest；`integration.test.ts` 真起 runner 跑完整生命周期
 - `scripts/` — 构建与冒烟脚本
+- `.github/workflows/ci.yml` — 唯一的持续验证面（Linux）。本机是 macOS，没有它就只有「单机验证」
 - `docs/` — 文档（分工见「落点地图」）
 - `skills/agent-ex-dispatch/` — dispatch skill（**随 npm 包分发**；开发时用 `./scripts/install-skill.sh` 软链）
 - `connector/` — WorkBuddy Connector 市场上架包（meta / mcp.json / icon / skill 软链；**不进 npm 包**，提交流程见 `connector/README.md`，**打包命令、受阻滞留现状与复原步骤见 `docs/connector-status.md`**）
