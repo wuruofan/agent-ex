@@ -20,6 +20,7 @@ import { dbPath, drainDir, drainMarkerPath } from "./paths.js";
 import { killTree } from "./proc-tree.js";
 import { attachAgent, detachAgent, installFatalAgentCleanup, killAgentTreeSync, terminateAgentTree } from "./agent-guard.js";
 import { terminalFailureText } from "./failure-text.js";
+import { quotaWarningDetail, type QuotaSignal } from "./quota-card.js";
 
 const MAX_ROUNDS = 5;
 /**
@@ -438,6 +439,9 @@ async function main(): Promise<void> {
   // 配额/限流告警单任务只推一次（任务级去重，不依赖 DB 字段）。
   // runner 崩了 SIGTERM 整体收尾不再触发告警，故无需持久化。
   let quotaWarned = false;
+  // 认出的那条配额信号的**快照**：告警卡用它排版，终态 error 用它补「多久后恢复」。
+  // 观察时刻在认出时打一次，别让卡片与 error 各自取「现在」而给出两个恢复时刻。
+  let quotaSignal: QuotaSignal | null = null;
 
   // 超时的错误文案：超时定时器与「强制收尾」两处共用，保证 DB 里与卡片上的说法一致。
   const timeoutError = `timeout after ${task.timeout_sec}s (round ${task.rounds})`;
@@ -577,7 +581,10 @@ async function main(): Promise<void> {
           // 配额卡走和「stdout 里识别到 429」同一条路，文案用厂商原文，不重新拼关键词。
           if (!quotaWarned && isQuotaSignal(undefined, message)) {
             quotaWarned = true;
-            pushQuotaWarning(cfg, task, { message: message.slice(0, 400) });
+            // 这条来源只有日志原文，没有 status / retryAfterMs（厂商日志行里没有结构化字段）
+            // ⇒ 卡片就只报原文，不编造冷却期。
+            quotaSignal = { message: message.slice(0, 400), observedAt: Date.now() };
+            pushQuotaWarning(cfg, task, quotaSignal);
           }
           if (child.pid !== undefined) killTree(child.pid);
           forceFinalizeTimer = setTimeout(() => {
@@ -634,7 +641,8 @@ async function main(): Promise<void> {
         // 配额告警：识别到首个 429 / 硬配额信号时立即推一张 ⚠️ 卡，不再静默等终态。
         if (ev.quotaWarning && !quotaWarned) {
           quotaWarned = true;
-          pushQuotaWarning(cfg, task, ev.quotaWarning);
+          quotaSignal = { ...ev.quotaWarning, observedAt: Date.now() };
+          pushQuotaWarning(cfg, task, quotaSignal);
         }
         if (Object.keys(patch).length) store.patch(taskId, patch);
       });
@@ -732,11 +740,11 @@ async function main(): Promise<void> {
   } else if (o.resultIsError) {
     // worker 自己报了原因 ⇒ 文案原样带出，不套 compat 提示（判据见 failure-text.ts）：
     // 2026-12-09 实测把「free 额度耗尽」误标成「这个 bin 可能是 1.x」。
-    finalize(store, task, "failed", { error: trunc(terminalFailureText(o, standaloneAppended)), result: trunc(finalText) }, cfg);
+    finalize(store, task, "failed", { error: trunc(terminalFailureText({ ...o, quota: quotaSignal ?? undefined }, standaloneAppended)), result: trunc(finalText) }, cfg);
   } else if (o.code === 0 && finalText) {
     finalize(store, task, "completed", { result: trunc(finalText) }, cfg);
   } else {
-    finalize(store, task, "failed", { error: trunc(terminalFailureText(o, standaloneAppended)) }, cfg);
+    finalize(store, task, "failed", { error: trunc(terminalFailureText({ ...o, quota: quotaSignal ?? undefined }, standaloneAppended)) }, cfg);
   }
 }
 
@@ -849,7 +857,7 @@ function buildSilentAfterError(seconds: number, round: number, vendorMessage: st
 function pushQuotaWarning(
   cfg: Awaited<ReturnType<typeof loadConfig>>,
   task: Task,
-  q: { status?: number; message: string; attempt?: number },
+  q: QuotaSignal,
 ): void {
   const dryRun = cfg.notify.dry_run ?? true;
   let webhook: string;
@@ -863,12 +871,7 @@ function pushQuotaWarning(
     console.error("[quota-warn] webhook resolution failed:", e);
     return;
   }
-  const parts: string[] = [];
-  if (typeof q.status === "number") parts.push(`**状态码**：\`${q.status}\``);
-  if (typeof q.attempt === "number") parts.push(`**重试次数**：${q.attempt}`);
-  parts.push(`worker 触发配额/限流信号，正在重试；持续下去任务大概率失败，会自动推送终态卡片。`);
-  if (q.message) parts.push(`\n> ${q.message}`);
-  const detail = parts.join("\n\n");
+  const detail = quotaWarningDetail(q, Date.now());
   trackNotify(
     sendFeishuCard(webhook, buildFeishuCard("quota_warning", task.id, detail, cfg.notify.keyword, cardFooter(task, cfg)), { dryRun, label: "quota_warning" })
       // 飞书拒收是 **resolve {ok:false}**（不是 throw）⇒ 用 then 接，catch 只兜网络异常。

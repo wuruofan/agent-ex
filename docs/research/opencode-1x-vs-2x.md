@@ -196,6 +196,11 @@ worker 正常跑了 **14 分钟**（约 200 次工具调用）后，免费池耗
 2. **`retryAfterMs` 给出了明确的冷却时长**：这次是 47 599 000 ms ≈ **13.2 小时**。所以「429 就等 30 s
    重试」在这条路径上是错的——免费池是按天锁的。runner 当时没有重试（`isTransientError` 不认这句文案），
    结果符合预期，但**仍是巧合而非设计**（与 §12.1 R3 同一条）。
+   2026-12-10 起这条信息已 surface：`error.type` + `status` + `retryAfterMs` 进 `quotaWarning`，
+   告警卡多出「错误类型 / 状态码 / 冷却（约 13.2 小时，到 `12-10 08:05` 之后才可能恢复）」三行，
+   终态 error 追加 `[agent-ex] quota signal: provider.free-limit, status 429, resets in ~13.2h`。
+   文案层在 `src/quota-card.ts`（纯函数，`tests/quota-card.test.ts` 用上面这条真实事件钉住）。
+   ⚠️ 顺带修掉一条事实性错误：旧卡片写「正在重试」，而这条路径 runner 一次都没重试。
 3. **失败来得晚、且没有降级**：跑了 14 分钟的工作量在撞限那一刻直接终止，任务落 `failed`，
    `files_changed` 只留已落盘的部分（本例是只读任务，为空）。
 

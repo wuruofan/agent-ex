@@ -96,12 +96,19 @@ export const opencodeExecutor: Executor = {
       const status = typeof data?.statusCode === "number" ? data.statusCode
         : typeof data?.status === "number" ? data.status
           : typeof err?.status === "number" ? err.status : undefined;
+      // 2.x 的 error 是结构化的：`type`（如 `provider.free-limit`）说明「哪一类额度」，
+      // `retryAfterMs` 说明「多久后恢复」（2026-12-09 免费池耗尽样本 ≈ 13.2 h）。
+      // 两者都可能缺失（1.x / 非配额错误）⇒ 只在真的是数字时才带，别用 0 或 NaN 兜底。
+      const kind = typeof err?.type === "string" ? err.type : undefined;
+      const retryRaw = typeof err?.retryAfterMs === "number" ? err.retryAfterMs
+        : typeof data?.retryAfterMs === "number" ? (data.retryAfterMs as number) : undefined;
+      const retryAfterMs = typeof retryRaw === "number" && Number.isFinite(retryRaw) && retryRaw > 0 ? retryRaw : undefined;
       const ev = withSession({ result: { text: message, isError: true, subtype: "error" } });
       // 识别规则见 executors/quota.ts（claude / opencode 共用一份）。
       // ⚠️ opencode 免费档额度耗尽时的措辞是 "Free usage limit reached."（usage limit / reached），
       //    旧正则只认 "rate limit"/"exceeded" ⇒ 匹配不上 ⇒ 连告警卡都不推。
       if (isQuotaSignal(status, message)) {
-        ev.quotaWarning = { status, message: message.slice(0, 400) };
+        ev.quotaWarning = { status, message: message.slice(0, 400), kind, retryAfterMs };
       }
       return ev;
     }

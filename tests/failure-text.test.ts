@@ -18,6 +18,29 @@ describe("终态失败文案", () => {
     expect(text).not.toContain("--standalone");
   });
 
+  it("配额信号会补一句恢复时刻（原文只说用完了，不说多久后能再试）", () => {
+    const now = Date.parse("2026-12-09T10:52:00Z");
+    const text = terminalFailureText(
+      {
+        resultIsError: true, code: 1, stderrTail: "", resultText: FREE_LIMIT, lastAssistantText: "",
+        quota: { status: 429, kind: "provider.free-limit", message: FREE_LIMIT, retryAfterMs: 47_599_000, observedAt: now },
+      },
+      true,
+      now,
+    );
+    expect(text.startsWith(FREE_LIMIT)).toBe(true);
+    expect(text).toContain("[agent-ex] quota signal: provider.free-limit, status 429, resets in ~13.2h");
+  });
+
+  it("没有配额信号 ⇒ 一个字都不加（老路径文案保持不变）", () => {
+    const text = terminalFailureText(
+      { resultIsError: true, code: 1, stderrTail: "", resultText: FREE_LIMIT, lastAssistantText: "" },
+      true,
+      1_700_000_000_000,
+    );
+    expect(text).toBe(FREE_LIMIT);
+  });
+
   it("没有结构化 error、退出非 0、且 --standalone 被追加 ⇒ 仍给 compat 提示（1.x 场景）", () => {
     // 1.x 拒绝旗标时打的是帮助文本（非 JSON）⇒ resultIsError 为 false，提示必须留着。
     const text = terminalFailureText(

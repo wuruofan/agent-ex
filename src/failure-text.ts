@@ -3,6 +3,8 @@
  * 没法和单测共处；而这段判断值得钉住（踩过一次把原因带偏）。
  */
 
+import { quotaErrorNote, type QuotaSignal } from "./quota-card.js";
+
 export interface FailureFacts {
   /** worker 是否在 stdout 上给出了**结构化的 error 事件**（即它自己说了原因）。 */
   resultIsError: boolean;
@@ -12,6 +14,11 @@ export interface FailureFacts {
   resultText: string | null;
   /** 最后一版助手文本，error 事件缺失时的兜底。 */
   lastAssistantText: string;
+  /**
+   * 本次运行认出的配额信号（第一条）。只用来给 error 补一句「多久后恢复」——
+   * worker 的原文通常只说「额度用完了」，派发方据此判断要不要立刻重试。
+   */
+  quota?: QuotaSignal;
 }
 
 /**
@@ -39,10 +46,15 @@ export function withStandaloneContext(standaloneAppended: boolean, code: number 
  *
  * 判据是 `resultIsError`：结构化 error 事件只可能来自「能正常解析 JSON 的 2.x」，
  * 而 1.x 拒绝旗标时打的是帮助文本（非 JSON）⇒ 那时 resultIsError 为 false，提示照旧给。
+ *
+ * 配额信号额外补一句恢复时刻（`[agent-ex] quota signal: …`）：原文只说「额度用完了」，
+ * 而 2.x 的 `retryAfterMs` 已经告诉我们 13 小时内重试都是白费——这句话决定了派发方下一步动作。
  */
-export function terminalFailureText(f: FailureFacts, standaloneAppended: boolean): string {
+export function terminalFailureText(f: FailureFacts, standaloneAppended: boolean, now = Date.now()): string {
   const parsed = (f.stderrTail || f.resultText || f.lastAssistantText || "").trim();
-  if (f.resultIsError) return parsed || "agent reported error";
+  if (f.resultIsError) {
+    return (parsed || "agent reported error") + quotaErrorNote(f.quota, now);
+  }
   return withStandaloneContext(
     standaloneAppended,
     f.code,

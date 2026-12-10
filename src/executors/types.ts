@@ -3,8 +3,14 @@ export interface AgentEvent {
   toolUse?: { name: string; file: string | null };
   assistantText?: string;
   result?: { text: string; isError: boolean; subtype: string };
-  /** agent 命中可识别的硬配额/限流信号（如 429 / "Token Plan 用量上限"）；runner 据此触发飞书即时告警。 */
-  quotaWarning?: { status?: number; message: string; attempt?: number };
+  /**
+   * agent 命中可识别的硬配额/限流信号（如 429 / "Token Plan 用量上限"）；runner 据此触发飞书即时告警。
+   *
+   * 字段形状见 `quota-card.ts` 的 `QuotaSignal`（文案层与这里共用一套）：
+   * `kind` / `retryAfterMs` 是 opencode 2.x 结构化 error 才有的，能给出「哪一类额度」与「多久后恢复」；
+   * claude 的 `api_retry` 只有 `status` + `attempt`。缺的字段一律不填，文案层按「知不知道」分叉。
+   */
+  quotaWarning?: { status?: number; message: string; attempt?: number; kind?: string; retryAfterMs?: number };
 }
 
 export interface Executor {

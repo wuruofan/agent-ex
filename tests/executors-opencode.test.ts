@@ -93,6 +93,18 @@ describe("opencode executor", () => {
     expect(ev?.result?.isError).toBe(true);
     expect(ev?.result?.text).toContain("Free usage limit reached");
     expect(ev?.quotaWarning?.status).toBe(429);
+    // 卡片文案要用：错误种类说明「哪一类额度」，retryAfterMs 说明「多久后恢复」。
+    expect(ev?.quotaWarning?.kind).toBe("provider.free-limit");
+    expect(ev?.quotaWarning?.retryAfterMs).toBe(47599000);
+  });
+
+  it("retryAfterMs 非正/非数字时不带出去（别用 0 让文案算出「0 秒后恢复」）", () => {
+    const ev = ex.parseEvent(JSON.stringify({
+      type: "error",
+      error: { type: "provider.rate-limit", status: 429, message: "rate limit exceeded", retryAfterMs: 0 },
+    }));
+    expect(ev?.quotaWarning?.status).toBe(429);
+    expect(ev?.quotaWarning?.retryAfterMs).toBeUndefined();
   });
 
   it("builds first-run command: opencode run --format json + extra flags，且不含 --prompt", () => {
