@@ -89,8 +89,12 @@ REPO=$(pwd); D=$(mktemp -d)
 **⑧ 发布**
 
 ```bash
-npm publish "artifacts/agent-ex-mcp-$V.tgz" --access public --registry https://registry.npmjs.org
+npm publish "./artifacts/agent-ex-mcp-$V.tgz" --access public --registry https://registry.npmjs.org
 ```
+
+> **`./` 不能省**：npm 只把以 `./` 或 `/` 开头的参数当文件路径，`artifacts/…tgz` 这种裸相对路径会被当成
+> GitHub 仓库简写（实测报 `git ls-remote ssh://git@github.com/artifacts/agent-ex-mcp-0.8.0.tgz.git` →
+> `Repository not found`），跟 2FA、权限都无关，很容易看错方向。
 
 > `registry.npmmirror.com`（淘宝镜像）只读，不支持 publish，会报 `ENEEDAUTH`。
 
