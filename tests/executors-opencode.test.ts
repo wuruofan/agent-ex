@@ -218,6 +218,55 @@ describe("opencode executor — v2.4.4 校准样本", () => {
   });
 });
 
+// ── v2.5.1 校准样本（2026-12-11 真机实测：write → edit → shell×2 → text） ──
+/**
+ * 2026-12-11 把本机 opencode 升到 2.5.1 后取得的样本。同样钉 `part.state.input.path`：
+ * 2.5.1 没有改变路径字段的位置，所以它和 2.4.4 同构、可以直接在册。
+ *
+ * 额外覆盖了 `edit`：2.4.4 的样本只有 write / shell，而 edit 是改文件的主力工具 ——
+ * 它一旦取不到路径，`files_changed` 会漏掉最该报的那一类改动。
+ */
+describe("opencode executor — v2.5.1 校准样本", () => {
+  const ex = getExecutor("opencode");
+  const l251 = readFileSync(join(here, "fixtures/opencode-events-2.5.1.jsonl"), "utf8").split("\n").filter(Boolean);
+
+  it("样本覆盖 step_start / tool_use(write,edit,shell) / text / step_finish", () => {
+    expect(l251.map((l) => {
+      const d = JSON.parse(l);
+      return d.part?.tool ? `tool_use:${d.part.tool}` : d.type;
+    })).toEqual([
+      "step_start", "tool_use:write", "step_finish",
+      "step_start", "tool_use:edit", "step_finish",
+      "step_start", "tool_use:shell", "step_finish",
+      "step_start", "tool_use:shell", "step_finish",
+      "step_start", "text", "step_finish",
+    ]);
+  });
+
+  it("write 与 edit 的路径都从 part.state.input.path 取到", () => {
+    expect(ex.parseEvent(l251[1])?.toolUse).toEqual({
+      name: "write",
+      file: "/private/tmp/oc2-cal-2HMOzN/calibration.txt",
+    });
+    expect(ex.parseEvent(l251[4])?.toolUse).toEqual({
+      name: "edit",
+      file: "/private/tmp/oc2-cal-2HMOzN/calibration.txt",
+    });
+  });
+
+  it("shell 的 workdir / command 不会被误当成文件路径", () => {
+    // 2.5.1 的 shell 事件带 workdir（绝对路径）——只看"像路径"就会把它写进 files_changed。
+    expect(ex.parseEvent(l251[7])?.toolUse).toEqual({ name: "shell", file: null });
+    expect(ex.parseEvent(l251[10])?.toolUse).toEqual({ name: "shell", file: null });
+  });
+
+  it("text 与 sessionID 的位置与 2.4.4 一致", () => {
+    const ev = ex.parseEvent(l251[13]);
+    expect(ev?.assistantText).toContain("calibration.txt");
+    expect(ev?.sessionId).toBe("ses_d9bf266bfffetDKdZI1upREKuv");
+  });
+});
+
 // ── v2.4.4 的错误路径（2026-12-05 真机实测：指向坏 endpoint 的一次真实失败） ──
 /**
  * 1.x 额度耗尽时 stdout 一个字都没有，只能靠厂商日志（见下一节）。

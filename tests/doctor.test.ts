@@ -30,6 +30,19 @@ afterEach(() => {
  */
 const NO_TOOLCHAIN = (): null => null;
 
+/**
+ * `bin --version` 的注入点。**所有用例都要注入**：缺省实现会真的 spawn 一次二进制，
+ * 而夹具里的 bin 是 `/bin/ls` 这类替身 —— 让结论取决于「这台机器的 /bin/ls 支不支持
+ * --version」正是本文件开头警告过的「PATH 巧合」。
+ *
+ * 默认给一个**在册**版本（2.5.1）：不需要版本检查的用例因此静默通过，
+ * 要测版本检查的用例自己传别的返回值。
+ */
+const VERSION_OK = async (): Promise<{ version: string; stderr: string }> => ({
+  version: "2.5.1",
+  stderr: "",
+});
+
 function writeCfg(cfg: unknown): void {
   mkdirSync(home, { recursive: true });
   writeFileSync(join(home, "config.json"), JSON.stringify(cfg, null, 2));
@@ -64,14 +77,14 @@ function baseCfg(over: Record<string, unknown> = {}): Record<string, unknown> {
 describe("doctor —— 把证据聚合成结论", () => {
   it("配置正常时 ok", async () => {
     writeHealthy();
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.ok).toBe(true);
     expect(r.findings.some((f) => f.severity === "error")).toBe(false);
   });
 
   it("dry_run=true 报为 warn（是偏好不是缺陷），并给出修复命令", async () => {
     writeHealthy();
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("dry-run"));
     expect(f?.severity).toBe("warn");
     expect(f?.fix).toContain("config set notify.dry_run false");
@@ -81,7 +94,7 @@ describe("doctor —— 把证据聚合成结论", () => {
     // 夹具要补 .env：否则 webhook 那条会先报 error，遮住这条断言
     writeCfg(baseCfg({ notify: { feishu_webhook_url: "{env:FEISHU_WEBHOOK_URL}", dry_run: true } }));
     writeFileSync(join(home, ".env"), "FEISHU_WEBHOOK_URL=https://open.feishu.cn/hook/test\n");
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("Keyword not set explicitly"));
     expect(f?.severity).toBe("info");
     expect(f?.fixable).toBeFalsy();
@@ -91,7 +104,7 @@ describe("doctor —— 把证据聚合成结论", () => {
 
   it("keyword 是本工具的旧产品名时报错并指出不一致（2026-10-13 零通知的根因）", async () => {
     writeCfg(baseCfg({ notify: { feishu_webhook_url: "{env:FEISHU_WEBHOOK_URL}", dry_run: true, keyword: "agent-flow-ex" } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("pre-rename product name"));
     expect(f?.severity).toBe("error");
     expect(f?.fixable).toBe(true);
@@ -101,7 +114,7 @@ describe("doctor —— 把证据聚合成结论", () => {
 
   it("自定义 keyword 只报 warn、不判错（机器人登记什么词是用户的界面，见 brand.ts）", async () => {
     writeCfg(baseCfg({ notify: { feishu_webhook_url: "{env:FEISHU_WEBHOOK_URL}", dry_run: true, keyword: "my-bot-word" } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("custom value"));
     expect(f?.severity).toBe("warn");
     expect(f?.fixable).toBeFalsy();
@@ -112,7 +125,7 @@ describe("doctor —— 把证据聚合成结论", () => {
 
   it("显式空串 keyword 是 error 且可自动修（卡片不带关键词 ⇒ 必然 19024）", async () => {
     writeCfg(baseCfg({ notify: { feishu_webhook_url: "{env:FEISHU_WEBHOOK_URL}", dry_run: true, keyword: "" } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("explicitly empty"));
     expect(f?.severity).toBe("error");
     expect(f?.fixable).toBe(true);
@@ -120,7 +133,7 @@ describe("doctor —— 把证据聚合成结论", () => {
 
   it("明文 webhook 落在 config.json 里报凭证泄露风险", async () => {
     writeCfg(baseCfg({ notify: { feishu_webhook_url: "https://open.feishu.cn/hook/secret", dry_run: true, keyword: BRAND } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("plaintext"));
     expect(f?.severity).toBe("error");
     expect(f?.fixable).toBe(true);
@@ -132,7 +145,7 @@ describe("doctor —— 把证据聚合成结论", () => {
     delete process.env.FEISHU_WEBHOOK_URL;
     try {
       writeCfg(baseCfg());
-      const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+      const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
       expect(r.findings.some((f) => f.title.includes("Webhook URL is not set"))).toBe(true);
     } finally {
       if (saved !== undefined) process.env.FEISHU_WEBHOOK_URL = saved;
@@ -141,14 +154,14 @@ describe("doctor —— 把证据聚合成结论", () => {
 
   it("默认 profile 不存在时报错（会导致每次派发都失败）", async () => {
     writeCfg(baseCfg({ defaults: { profile: "ghost", timeout_sec: 3600 } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("Default profile does not exist"));
     expect(f?.severity).toBe("error");
   });
 
   it("executor 的 bin 不可执行时报错", async () => {
     writeCfg(baseCfg({ executors: { claude: { bin: "/definitely/not/here" } } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.findings.some((f) => f.title.includes("bin is unusable"))).toBe(true);
   });
 
@@ -159,7 +172,7 @@ describe("doctor —— 把证据聚合成结论", () => {
    */
   it("executor 缺 bin 字段时报错而不是崩掉", async () => {
     writeCfg(baseCfg({ executors: { claude: {} as never } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.ok).toBe(false);
     const f = r.findings.find((x) => x.title.includes("has no bin"));
     expect(f?.severity).toBe("error");
@@ -173,7 +186,7 @@ describe("doctor —— 把证据聚合成结论", () => {
    */
   it("timeout_sec 是字符串时报 error（曾完全沉默）", async () => {
     writeCfg(baseCfg({ defaults: { profile: "default", timeout_sec: "3600" } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.ok).toBe(false);
     const f = r.findings.find((x) => x.title.includes("timeout_sec"));
     expect(f?.severity).toBe("error");
@@ -183,14 +196,14 @@ describe("doctor —— 把证据聚合成结论", () => {
 
   it("defaults 整块缺失时报 error（曾被静态跳过名单吞掉）", async () => {
     writeCfg(baseCfg({ defaults: undefined }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.ok).toBe(false);
     expect(r.findings.some((f) => f.severity === "error")).toBe(true);
   });
 
   it("profile 指向未知 executor 时报 error", async () => {
     writeCfg(baseCfg({ profiles: { p: { executor: "nope", env: {} } } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.ok).toBe(false);
     expect(r.findings.some((f) => f.title.includes("nope"))).toBe(true);
   });
@@ -199,7 +212,7 @@ describe("doctor —— 把证据聚合成结论", () => {
     writeCfg(baseCfg({
       executors: { a: { bin: "/nope-a" }, b: { bin: "/nope-b" } },
     }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const titles = r.findings.map((f) => f.title).join(" ");
     expect(titles).toContain("\"a\"");
     expect(titles).toContain("\"b\"");
@@ -216,7 +229,7 @@ describe("doctor —— 把证据聚合成结论", () => {
       // error：明文 webhook
       notify: { feishu_webhook_url: "https://open.feishu.cn/hook/secret", dry_run: true, keyword: BRAND },
     }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.findings.length).toBeGreaterThan(1);
     expect(r.findings[0].severity).toBe("error");
     const lastSeverity = r.findings[r.findings.length - 1].severity;
@@ -225,7 +238,7 @@ describe("doctor —— 把证据聚合成结论", () => {
 
   it("占位符形状不合规（如 {env:bad_lower}）不被误报成明文凭证", async () => {
     writeCfg(baseCfg({ notify: { feishu_webhook_url: "{env:bad_lower}", dry_run: true, keyword: BRAND } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.findings.some((f) => f.title.includes("plaintext"))).toBe(false);
     const f = r.findings.find((x) => x.title.includes("wrong shape"));
     expect(f?.severity).toBe("error");
@@ -235,7 +248,7 @@ describe("doctor —— 把证据聚合成结论", () => {
 
   it("默认 profile 不存在时不可自动修（applyFixes 没有这个分支）", async () => {
     writeCfg(baseCfg({ defaults: { profile: "ghost", timeout_sec: 3600 } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("Default profile does not exist"));
     expect(f?.severity).toBe("error");
     expect(f?.fixable).toBe(false);
@@ -246,7 +259,7 @@ describe("doctor —— 把证据聚合成结论", () => {
   it("config.json 坏掉时也能体检（不崩），并指出是 config 的问题", async () => {
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, "config.json"), "{ not json");
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.ok).toBe(false);
     expect(r.findings[0].title).toContain("config.json");
   });
@@ -258,7 +271,7 @@ describe("doctor —— 把证据聚合成结论", () => {
   it("config.json 坏掉时，skill 体检项仍然在（skill 状态与 config 无关）", async () => {
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, "config.json"), "{ not json");
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.ok).toBe(false);
     const skill = r.findings.find((f) => f.title.includes("Dispatch skill"));
     expect(skill).toBeDefined();
@@ -275,7 +288,7 @@ describe("doctor —— 把证据聚合成结论", () => {
       join(home, "logs", "runner-task_x.log"),
       "[notifier] feishu rejected: HTTP 200 code=19024 msg=Key Words Not Found (attempt 1/3)\n",
     );
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("in the last"));
     expect(f?.severity).toBe("warn");
     // 当前配置没问题 ⇒ 整体仍算 ok
@@ -296,7 +309,7 @@ describe("doctor —— 把证据聚合成结论", () => {
       join(home, "logs", "runner-task_b.log"),
       "[notifier] feishu rejected: HTTP 200 code=19001 msg=param invalid (attempt 1/3)\n",
     );
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("in the last"));
     expect(f?.title).toContain("2 task(s)");       // 受影响任务数
     expect(f?.title).toContain("4 attempt(s)");    // 拒收尝试次数
@@ -539,7 +552,7 @@ describe("scanNotifyFailures —— 从 runner 日志里挖证据", () => {
       "[notifier] feishu rejected: HTTP 200 code=19024 msg=Key Words Not Found (attempt 1/3) card=failed\n");
     writeFileSync(join(home, "logs", "runner-task_b.log"),
       "[notifier] feishu rejected: HTTP 200 code=19024 msg=Key Words Not Found (attempt 1/3) card=quota_warning\n");
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const taskLevel = r.findings.find((x) => x.title.includes("in the last"));
     expect(taskLevel?.title).toContain("1 task(s)");
     const advisory = r.findings.find((x) => x.title.includes("quota warning"));
@@ -560,7 +573,7 @@ describe("scanNotifyFailures —— 从 runner 日志里挖证据", () => {
     writeFileSync(join(home, "logs", `runner-${oldId}.log`), line);
     expect(scanNotifyFailures(home).logs_with_rejects).toBe(0);
     // 报告层：只剩旧证据时不出这条 warn
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.findings.some((x) => x.title.includes("notifications rejected"))).toBe(false);
 
     writeFileSync(join(home, "logs", `runner-${newId}.log`), line);
@@ -741,7 +754,7 @@ describe("doctor --send —— 自检卡的结论里必须带飞书 code", () =>
     const fetchMock = vi.fn(async () => ({
       ok: true, status: 200, json: async () => ({ code: 19024, msg: "Key Words Not Found" }),
     }) as Response);
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, send: true, fetchImpl: fetchMock as unknown as typeof fetch, delays: [0, 0] });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, send: true, fetchImpl: fetchMock as unknown as typeof fetch, delays: [0, 0] });
     const f = r.findings.find((x) => x.title.includes("was rejected"));
     expect(f?.severity).toBe("error");
     expect(f?.detail).toContain("code=19024");
@@ -753,7 +766,7 @@ describe("doctor --send —— 自检卡的结论里必须带飞书 code", () =>
   it("投递成功时记 ok", async () => {
     writeCfg(baseCfg({ notify: { feishu_webhook_url: "{env:FEISHU_WEBHOOK_URL}", dry_run: false, keyword: BRAND } }));
     const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ code: 0 }) }) as Response);
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, send: true, fetchImpl: fetchMock as unknown as typeof fetch, delays: [0, 0] });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, send: true, fetchImpl: fetchMock as unknown as typeof fetch, delays: [0, 0] });
     const f = r.findings.find((x) => x.title.includes("Self-check card delivered"));
     expect(f?.severity).toBe("ok");
   });
@@ -765,7 +778,7 @@ describe("doctor --send —— 自检卡的结论里必须带飞书 code", () =>
       bodies.push(String(init.body));
       return { ok: true, status: 200, json: async () => ({ code: 0 }) } as Response;
     });
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, send: true, fetchImpl: fetchMock as unknown as typeof fetch, delays: [0, 0] });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, send: true, fetchImpl: fetchMock as unknown as typeof fetch, delays: [0, 0] });
     // 卡片里必须有关键词元素，且内容是 BRAND（与真实投递一致）
     expect(bodies[0]).toContain(BRAND);
     expect(r.findings.some((f) => f.title.includes("Self-check card delivered"))).toBe(true);
@@ -795,7 +808,7 @@ describe("doctor —— 模型存活预检", () => {
 
   it("missing → error finding naming the profile and model", async () => {
     writeOpencodeCfg("prov/Offline");
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, probeImpl: async () => ({ code: 0, stdout: "prov/Live\n", stderr: "" }) });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, probeImpl: async () => ({ code: 0, stdout: "prov/Live\n", stderr: "" }) });
     const f = r.findings.find((x) => x.title.includes("not available"));
     expect(f?.severity).toBe("error");
     expect(f?.title).toContain('"oc"');
@@ -804,7 +817,7 @@ describe("doctor —— 模型存活预检", () => {
 
   it("unknown → warn finding, never error", async () => {
     writeOpencodeCfg("prov/Maybe");
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, probeImpl: async () => ({ code: 1, stdout: "", stderr: "boom" }) });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, probeImpl: async () => ({ code: 1, stdout: "", stderr: "boom" }) });
     const f = r.findings.find((x) => x.title.includes("could not be verified"));
     expect(f?.severity).toBe("warn");
     expect(r.findings.some((x) => x.severity === "error" && /model/i.test(x.title))).toBe(false);
@@ -812,14 +825,14 @@ describe("doctor —— 模型存活预检", () => {
 
   it("ok → no model-related finding", async () => {
     writeOpencodeCfg("prov/Live");
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, probeImpl: async () => ({ code: 0, stdout: "prov/Live\nprov/Other\n", stderr: "" }) });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, probeImpl: async () => ({ code: 0, stdout: "prov/Live\nprov/Other\n", stderr: "" }) });
     expect(r.findings.some((x) => /model/i.test(x.title))).toBe(false);
   });
 
   it("unsupported executor → no model-related finding", async () => {
     writeOpencodeCfg("claude-sonnet-4", "claude");
     let called = false;
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, probeImpl: async () => { called = true; return { code: 0, stdout: "", stderr: "" }; } });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, probeImpl: async () => { called = true; return { code: 0, stdout: "", stderr: "" }; } });
     expect(called).toBe(false);
     expect(r.findings.some((x) => /model/i.test(x.title))).toBe(false);
   });
@@ -838,7 +851,7 @@ describe("doctor —— profile 的 cost 档位（D4/D7）", () => {
 
   it("未声明 cost ⇒ info finding，report.ok 仍是 true（info 不阻断启动）", async () => {
     writeCostCfg({ executor: "claude", env: {} });
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("no cost declared"));
     expect(f?.severity).toBe("info");
     expect(r.ok).toBe(true);
@@ -848,7 +861,7 @@ describe("doctor —— profile 的 cost 档位（D4/D7）", () => {
 
   it("cost 值非法 ⇒ error finding、report.ok=false、且不标 fixable", async () => {
     writeCostCfg({ executor: "claude", env: {}, cost: "cheap" });
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes("invalid cost"));
     expect(f?.severity).toBe("error");
     expect(f?.fixable).toBeUndefined();
@@ -857,7 +870,7 @@ describe("doctor —— profile 的 cost 档位（D4/D7）", () => {
 
   it("声明 free 但结构化判定不是 free ⇒ warn（不自动改判，也不标 fixable）", async () => {
     writeCostCfg({ executor: "claude", env: {}, cost: "free" });
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = r.findings.find((x) => x.title.includes('declares cost "free"'));
     expect(f?.severity).toBe("warn");
     expect(f?.fixable).toBeUndefined();
@@ -876,7 +889,7 @@ describe("doctor —— profile 的 cost 档位（D4/D7）", () => {
       },
       cost: "free",
     });
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(r.findings.some((x) => x.title.includes('declares cost "free"'))).toBe(false);
   });
 });
@@ -916,7 +929,7 @@ describe("doctor: 自举 opencode 的版本戳", () => {
   it("版本戳与本版一致 ⇒ 一条 ok", async () => {
     writeRuntime({ version: OPENCODE_VERSION });
     writeCfgPointingAtRuntime();
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = bootFindings(r);
     expect(f).toHaveLength(1);
     expect(f[0].severity).toBe("ok");
@@ -927,7 +940,7 @@ describe("doctor: 自举 opencode 的版本戳", () => {
   it("bin 在但没有版本戳 ⇒ warn，并给出可复制的重装命令", async () => {
     writeRuntime({});
     writeCfgPointingAtRuntime();
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = bootFindings(r);
     expect(f).toHaveLength(1);
     expect(f[0].severity).toBe("warn");
@@ -938,7 +951,7 @@ describe("doctor: 自举 opencode 的版本戳", () => {
   it("版本戳偏离本版 ⇒ warn，两个版本号都要出现（否则用户不知道该往哪边对齐）", async () => {
     writeRuntime({ version: "9.9.9" });
     writeCfgPointingAtRuntime();
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = bootFindings(r);
     expect(f).toHaveLength(1);
     expect(f[0].severity).toBe("warn");
@@ -951,7 +964,7 @@ describe("doctor: 自举 opencode 的版本戳", () => {
   it("bin 丢了但 config 还指着它 ⇒ warn（这是会真的起不来的一种）", async () => {
     writeRuntime({ bin: false, version: OPENCODE_VERSION });
     writeCfgPointingAtRuntime();
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     const f = bootFindings(r);
     expect(f).toHaveLength(1);
     expect(f[0].severity).toBe("warn");
@@ -973,7 +986,7 @@ describe("doctor: 自举 opencode 的版本戳", () => {
       rmSync(opencodeBinPath(home), { force: true });
       c.setup();
       writeCfgPointingAtRuntime();
-      const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+      const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
       const f = bootFindings(r).find((x) => c.title.test(x.title));
       expect(f, `没找到 finding：${c.title}`).toBeDefined();
       // 允许 --download-opencode（用户已照 doctor 的指令行事），但必须是交互式
@@ -985,7 +998,7 @@ describe("doctor: 自举 opencode 的版本戳", () => {
 
   it("用户自己装的 opencode（bin 不在 runtime 下）⇒ 不产出自举相关的 finding", async () => {
     writeCfg(baseCfg({ executors: { claude: { bin: "/bin/ls" }, opencode: { bin: "/usr/local/bin/opencode" } } }));
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK });
     expect(bootFindings(r)).toHaveLength(0);
   });
 });
@@ -1009,7 +1022,7 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
 
   it("探测失败 → error：点名 run --help、点名受影响的 profile、给逃生口令", async () => {
     writeCompatCfg();
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: failing });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, compatProbe: failing });
     const f = r.findings.find((x) => x.title.includes("run --help"));
     expect(f?.severity).toBe("error");
     // 不能再说「任务会全部失败」：只探了**一个** profile 的环境（评审 F3）。
@@ -1033,7 +1046,7 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
     });
     const seen: string[] = [];
     const r = await doctor({
-      home, userHome, which: NO_TOOLCHAIN,
+      home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK,
       compatProbe: async () => { seen.push("probed"); return { verdict: "v1" as const, stderr: "" }; },
     });
     expect(seen).toHaveLength(1);
@@ -1044,7 +1057,7 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
     writeCompatCfg({
       profiles: { oc: { executor: "opencode", env: { KEY: "{env:MISSING_VAR}" }, cost: "metered" } },
     });
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: failing });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, compatProbe: failing });
     const f = r.findings.find((x) => x.title.includes("cannot build a worker environment"));
     expect(f?.severity).toBe("error");
     expect(f?.detail).toContain("MISSING_VAR");
@@ -1056,8 +1069,8 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
 
   it("探测成功 → 不推断版本：v1 与 v2 两次体检的 findings 完全一致", async () => {
     writeCompatCfg();
-    const a = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: okV1 });
-    const b = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: okV2 });
+    const a = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, compatProbe: okV1 });
+    const b = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, compatProbe: okV2 });
     // 正向断言：真的探了、且给出一条 ok（否则这条用例现在就是空断言）
     expect(a.findings.some((x) => x.severity === "ok" && /compat probe/i.test(x.title))).toBe(true);
     // 核心：两次体检的结论**逐字相同** ⇒ doctor 没有把探测结果当成版本推断（§9.4）
@@ -1070,7 +1083,7 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
     writeCompatCfg({ executors: { opencode: { bin: "/bin/ls", compat: "v1" } } });
     let called = false;
     const r = await doctor({
-      home, userHome, which: NO_TOOLCHAIN,
+      home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK,
       compatProbe: async () => { called = true; return { verdict: null, stderr: "", reason: "exit" }; },
     });
     expect(called).toBe(false);
@@ -1085,7 +1098,7 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
       writeCompatCfg();
       let called = false;
       const r = await doctor({
-        home, userHome, which: NO_TOOLCHAIN,
+        home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK,
         compatProbe: async () => { called = true; return { verdict: "v2" as const, stderr: "" }; },
       });
       expect(called).toBe(false);
@@ -1100,7 +1113,7 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
 
   it("非法 config 值 → 只报一条 error（不能与 collectConfigIssues 那条重复）", async () => {
     writeCompatCfg({ executors: { opencode: { bin: "/bin/ls", compat: "v3" } } });
-    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: failing });
+    const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, compatProbe: failing });
     const hits = r.findings.filter((f) => f.severity === "error" && /compat/i.test(`${f.title} ${f.detail}`));
     expect(hits).toHaveLength(1);
   });
@@ -1109,7 +1122,7 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
     process.env.AGENT_EX_OPENCODE_COMPAT = "V2";
     try {
       writeCompatCfg();
-      const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, compatProbe: failing });
+      const r = await doctor({ home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK, compatProbe: failing });
       const f = r.findings.find((x) => x.title.includes("AGENT_EX_OPENCODE_COMPAT"));
       expect(f?.severity).toBe("error");
       expect(f?.fix).toContain("AGENT_EX_OPENCODE_COMPAT=auto");
@@ -1123,7 +1136,7 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
     writeCompatCfg();
     let seen: NodeJS.ProcessEnv | undefined;
     const r = await doctor({
-      home, userHome, which: NO_TOOLCHAIN,
+      home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK,
       compatProbe: async (input) => { seen = input.env; return { verdict: "v1", stderr: "" }; },
     });
     expect(seen).toBeDefined();
@@ -1138,7 +1151,7 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
     writeFileSync(join(home, ".env"), "FEISHU_WEBHOOK_URL=https://open.feishu.cn/hook/test\n");
     let called = false;
     const r = await doctor({
-      home, userHome, which: NO_TOOLCHAIN,
+      home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK,
       compatProbe: async () => { called = true; return { verdict: null, stderr: "", reason: "exit" }; },
     });
     expect(called).toBe(false);
@@ -1146,9 +1159,141 @@ describe("doctor —— opencode compat 探测体检（spec §6.3-7）", () => {
     // 对照组：换成真用 opencode 的 profile ⇒ 就会探（证明上面不是"实现压根没这条检查"）
     writeCompatCfg();
     await doctor({
-      home, userHome, which: NO_TOOLCHAIN,
+      home, userHome, which: NO_TOOLCHAIN, versionProbe: VERSION_OK,
       compatProbe: async () => { called = true; return { verdict: "v1" as const, stderr: "" }; },
     });
     expect(called).toBe(true);
+  });
+});
+
+/**
+ * 版本校准 + 历史日志漂移审计（6c-2 / 6c-3）。
+ *
+ * 两条互补：版本号只能说明「这个版本没实测过」（刚升级、还没跑过任务时只有它能提示），
+ * 日志审计能说明「真的解析不出来了」（有实证）。所以两组的断言分开写 ——
+ * 把其中一条删掉，另一条不该跟着变红。
+ */
+describe("doctor —— opencode 版本校准与日志漂移审计", () => {
+  function writeOcCfg(): void {
+    writeCfg({
+      // bin 必须真实存在：doctor 的前置校验要求 resolveBinPath 成功，否则整段 opencode 检查会被跳过
+      executors: { opencode: { bin: "/bin/ls" } },
+      profiles: { oc: { executor: "opencode", env: {}, cost: "metered" } },
+      notify: { feishu_webhook_url: "{env:FEISHU_WEBHOOK_URL}", dry_run: true, keyword: BRAND },
+      defaults: { profile: "oc", timeout_sec: 3600 },
+    });
+    writeFileSync(join(home, ".env"), "FEISHU_WEBHOOK_URL=https://open.feishu.cn/hook/test\n");
+  }
+
+  const PROBE_OK = async () => ({ verdict: "v2" as const, stderr: "" });
+
+  /** 一条最小 opencode 任务日志；`input` 决定这次工具调用能否解析出路径。 */
+  function writeLog(name: string, tools: Array<{ tool: string; input: Record<string, unknown> }>): void {
+    mkdirSync(join(home, "logs"), { recursive: true });
+    const lines = [JSON.stringify({ type: "_runner", event: "spawn", argv: ["/opt/oc/bin/opencode", "run"] })];
+    for (const t of tools) {
+      lines.push(JSON.stringify({ type: "tool_use", part: { tool: t.tool, state: { input: t.input } } }));
+    }
+    writeFileSync(join(home, "logs", `${name}.jsonl`), lines.join("\n") + "\n");
+  }
+
+  it("版本在册 ⇒ ok（不再对每个 2.5.1 用户报一条常驻 warn）", async () => {
+    writeOcCfg();
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN, compatProbe: PROBE_OK,
+      versionProbe: async () => ({ version: "2.5.1", stderr: "" }),
+    });
+    const f = r.findings.find((x) => x.title.includes("in the calibrated set"));
+    expect(f?.severity).toBe("ok");
+    expect(f?.detail).toContain("2.5.1");
+    expect(r.ok).toBe(true);
+  });
+
+  it("版本不在册 ⇒ warn，并说明「不在册 ≠ 坏」、把判断交给日志审计", async () => {
+    writeOcCfg();
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN, compatProbe: PROBE_OK,
+      versionProbe: async () => ({ version: "9.9.9", stderr: "" }),
+    });
+    const f = r.findings.find((x) => x.title.includes("has not been calibrated"));
+    expect(f?.severity).toBe("warn");
+    expect(f?.detail).toContain("9.9.9");
+    expect(f?.detail).toMatch(/dropped silently/i);
+    expect(f?.detail).toMatch(/log audit/i);
+    // warn 不阻断（ok 只看 error）
+    expect(r.ok).toBe(true);
+  });
+
+  it("--version 答不出 ⇒ 单独一条 warn，不许沉默", async () => {
+    writeOcCfg();
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN, compatProbe: PROBE_OK,
+      versionProbe: async () => ({ version: null, reason: "exit", stderr: "illegal option" }),
+    });
+    const f = r.findings.find((x) => x.title.includes("--version\" did not answer"));
+    expect(f?.severity).toBe("warn");
+    expect(f?.detail).toContain("illegal option");
+    // 与「探测跑不起来」是两条不同的病灶，不能合并
+    expect(r.findings.some((x) => x.title.includes("compat probe works"))).toBe(true);
+  });
+
+  it("历史日志里有解析不全的工具调用 ⇒ warn，并点名工具与字段", async () => {
+    writeOcCfg();
+    writeLog("task_a", [
+      { tool: "read", input: { path: "/tmp/ok.txt" } },
+      { tool: "edit", input: { target: "/tmp/drift.txt" } },
+      { tool: "bash", input: { command: "ls", workdir: "/tmp" } },
+    ]);
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN, compatProbe: PROBE_OK, versionProbe: VERSION_OK,
+    });
+    const f = r.findings.find((x) => x.title.includes("event parser cannot read"));
+    expect(f?.severity).toBe("warn");
+    expect(f?.detail).toContain('tool "edit"');
+    expect(f?.detail).toContain('"target"');
+    // shell 的 workdir 不能出现在漂移里（否则就是误报）
+    expect(f?.detail).not.toContain("bash");
+  });
+
+  it("历史日志全都解析得出来 ⇒ ok，并报出扫描量", async () => {
+    writeOcCfg();
+    writeLog("task_a", [{ tool: "read", input: { path: "/tmp/ok.txt" } }]);
+    writeLog("task_b", [{ tool: "write", input: { path: "/tmp/ok2.txt", content: "x" } }]);
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN, compatProbe: PROBE_OK, versionProbe: VERSION_OK,
+    });
+    const f = r.findings.find((x) => x.title.includes("parsed cleanly"));
+    expect(f?.severity).toBe("ok");
+    // 扫描量写在标题里（doctor 的标题就是结论、detail 是证据）
+    expect(f?.title).toContain("2 logs");
+  });
+
+  it("没有历史日志时不产 finding（新装机器不该看到一条「审计通过」的噪声）", async () => {
+    writeOcCfg();
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN, compatProbe: PROBE_OK, versionProbe: VERSION_OK,
+    });
+    expect(r.findings.some((x) => /parsed cleanly|event parser cannot read/.test(x.title))).toBe(false);
+  });
+
+  it("自举装的 bin 跳过版本探测（6b 已用 .version 戳判过，不重复报）", async () => {
+    const bin = join(opencodeRuntimeDir(home), "node_modules", ".bin", "opencode");
+    mkdirSync(dirname(bin), { recursive: true });
+    writeFileSync(bin, "#!/bin/sh\nexit 0\n");
+    writeFileSync(join(opencodeRuntimeDir(home), ".version"), `${OPENCODE_VERSION}\n`);
+    writeCfg({
+      executors: { opencode: { bin } },
+      profiles: { oc: { executor: "opencode", env: {}, cost: "metered" } },
+      notify: { feishu_webhook_url: "{env:FEISHU_WEBHOOK_URL}", dry_run: true, keyword: BRAND },
+      defaults: { profile: "oc", timeout_sec: 3600 },
+    });
+    writeFileSync(join(home, ".env"), "FEISHU_WEBHOOK_URL=https://open.feishu.cn/hook/test\n");
+    let probed = false;
+    const r = await doctor({
+      home, userHome, which: NO_TOOLCHAIN, compatProbe: PROBE_OK,
+      versionProbe: async () => { probed = true; return { version: "1.19.6", stderr: "" }; },
+    });
+    expect(probed).toBe(false);
+    expect(r.findings.some((x) => x.title.includes("calibrated set"))).toBe(false);
   });
 });

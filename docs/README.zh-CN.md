@@ -250,7 +250,7 @@ server 是无状态的，状态全在 `tasks.db`。`restart` 不影响在跑的 
 
 **opencode 适配模式（1.x / 2.x）**：agent-ex 探能力、不猜版本号。opencode 任务启动前跑一次 `bin run --help`，help 里有 `--standalone` 才加（2.x），没有就不加（1.x）。探测跑不起来（bin 起不来 / 超时 / 非 0 退出 / 空输出）时任务直接失败、不猜，错误里带 bin 路径、失败类型与逃生口令。跳过探测用显式值：`agent-ex config set executors.opencode.compat v1`（或 `v2`），或往 `$AGENT_EX_HOME/.env` 写 `AGENT_EX_OPENCODE_COMPAT=v1`（env 优先于 config）。
 
-若你用自写的 wrapper 脚本包 opencode（只转发 `run`、不支持 `--help`），探测跑不出来，每个任务都会失败，必须显式钉住 `compat`，这是默认模式（`auto`）唯一会让人从「能跑」变成「全挂」的场景。显式值不会被校验，后果要自己知道：`v1` 装在 2.x 上会挂共享 server（worker env 不生效、cancel / timeout 杀不掉任务，静默烧 token），`v2` 装在 1.x 上会 `exit 1`。`extra_flags` 里配了 `--server` 的不受影响（两者在 2.x 互斥，不会追加 `--standalone`）。重跑 `init` 会清掉 `compat`，之后要重新 `config set`；`agent-ex doctor` 会前置检查「探测能不能跑」，但不据此推断版本。完整取舍见《[配置详解](user-guide/configuration.md)》§2.2。
+若你用自写的 wrapper 脚本包 opencode（只转发 `run`、不支持 `--help`），探测跑不出来，每个任务都会失败，必须显式钉住 `compat`，这是默认模式（`auto`）唯一会让人从「能跑」变成「全挂」的场景。显式值不会被校验，后果要自己知道：`v1` 装在 2.x 上会挂共享 server（worker env 不生效、cancel / timeout 杀不掉任务，静默烧 token），`v2` 装在 1.x 上会 `exit 1`。`extra_flags` 里配了 `--server` 的不受影响（两者在 2.x 互斥，不会追加 `--standalone`）。重跑 `init` 会清掉 `compat`，之后要重新 `config set`；`agent-ex doctor` 会前置检查「探测能不能跑」，但不据此推断版本。它另有两项检查补上探测看不到的东西：把执行器的 `bin --version` 与已实测的版本清单比对，以及拿你**已经跑过的任务日志**回放一遍同一个事件解析器。后者才是真正的判据 —— 某次工具调用带了文件路径却解析不出来时，doctor 会点出是哪个工具、哪个字段，因为这种失效本身是静默的（任务照样 `completed`，只是报告里少几行明细）。完整取舍见《[配置详解](user-guide/configuration.md)》§2.2。
 
 完整参考（全部字段、`{model:zen-free}`、`[1m]` 上下文窗口、`path_dirs`、写入口白名单）：《[配置详解](user-guide/configuration.md)》。
 

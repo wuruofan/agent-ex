@@ -46,6 +46,7 @@
   - `bootstrap.ts` — 下载 opencode 到 `$AGENT_EX_HOME/runtime/`（**只允许动态 import**，持有 `child_process`；守卫见 `tests/bootstrap.test.ts`）
   - `opencode-runtime.ts` — 自举的版本常量（`OPENCODE_VERSION` / `OPENCODE_CALIBRATED`）、安装路径、读版本戳（零 `child_process`，doctor 静态依赖它）
   - `opencode-compat.ts` — opencode 1.x/2.x 的**能力探测**层（跑 `bin run --help` 找 `--standalone`；持 `child_process`，**只允许动态 import**：runner 的任务分支、doctor 的体检分支。纯函数与 argv 落点在 `executors/opencode.ts`，别混）
+  - `opencode-audit.ts` — 从**历史任务日志**里找事件格式漂移的实证（回放 `parseEvent`：工具调用带了绝对路径却没解析出来 ⇒ 报工具名 + 字段名）。纯文本、零 `child_process`（只有 fs 遍历），doctor 静态消费；误报面（`bash`/`shell` 的 `workdir`、相对路径）由 `tests/opencode-audit.test.ts` 钉住
   - `pkg-version.ts` — `packageVersion()`：所有「让用户照抄 `npx agent-ex-mcp@X …`」处的**唯一**版本来源（`submit` 的 `next_command` 与 `init` 打印的安装命令共用；别写 `@latest`）
 - `tests/` — Vitest；`integration.test.ts` 真起 runner 跑完整生命周期
 - `scripts/` — 构建、冒烟与跨版本契约脚本（`contract-opencode.mjs` = L2，见 Setup & test）

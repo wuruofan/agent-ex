@@ -197,6 +197,51 @@ export async function resolveCompat(input: {
   return { verdict: probe.verdict, source: "auto", probe };
 }
 
+/** `opencode --version` 的输出解析：1.x 是裸 `1.19.6`，2.x 是 `opencode v2.5.1`。 */
+export function parseVersionOutput(out: string): string | null {
+  const m = /(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)/.exec(out);
+  return m ? m[1] : null;
+}
+
+export interface VersionProbeResult {
+  /** 规范化后的版本号（如 `2.5.1`）；探不出来为 null */
+  version: string | null;
+  /** 失败原因，文案要分开报 */
+  reason?: "spawn" | "timeout" | "exit" | "empty";
+  /** stderr 尾巴（截 2KB），失败时用来解释 */
+  stderr: string;
+}
+
+/**
+ * 跑一次 `bin --version`，用于与 `OPENCODE_CALIBRATED` 比对。
+ *
+ * 与 `probeCompat` 的区别：这里**不推断适配模式**，只取版本字符串 ——
+ * 能力探测（`run --help` 有没有 `--standalone`）才是判断 v1/v2 的依据（spec §9.4）。
+ * 两者都不缓存失败：doctor 每次体检重探，失败可能只是暂时的。
+ *
+ * `run` 是注入点；缺省用与 compat 探测同一个 spawn 实现（同 bin / 同 timeout 语义）。
+ */
+export async function probeVersion(input: {
+  bin: string;
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  timeoutMs?: number;
+  run?: ProbeRun;
+}): Promise<VersionProbeResult> {
+  const run = input.run ?? defaultProbeRun;
+  const out = await run(input.bin, ["--version"], {
+    cwd: input.cwd ?? process.cwd(),
+    env: input.env ?? process.env,
+    timeoutMs: input.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS,
+  });
+  const stderr = out.stderr.trim().slice(0, 2000);
+  if (out.spawnError !== undefined) return { version: null, reason: "spawn", stderr };
+  if (out.timedOut) return { version: null, reason: "timeout", stderr };
+  if (out.code !== 0) return { version: null, reason: "exit", stderr };
+  const version = parseVersionOutput(out.stdout);
+  return version === null ? { version: null, reason: "empty", stderr } : { version, stderr };
+}
+
 export type CompatSetting =
   | { ok: true; compat: Compat; source: "auto" | "env" | "config" }
   | { ok: false; source: "env" | "config"; value: string; message: string };

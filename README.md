@@ -322,8 +322,12 @@ opencode, so know the consequences: `v1` on a 2.x install attaches to the shared
 not applied, cancel/timeout cannot kill the task, silent token burn), while `v2` on a 1.x install
 exits 1. `extra_flags` containing `--server` is left alone (`--standalone` is never appended, the
 two are mutually exclusive in 2.x). **Re-running `init` wipes `compat`**, so set it again afterwards.
-`agent-ex doctor` checks up front that the probe can run; it never infers a version from it. Full
-trade-offs in §2.2 of the
+`agent-ex doctor` checks up front that the probe can run; it never infers a version from it. Two other
+checks cover what the probe cannot: it compares `bin --version` against the calibrated set, and it
+replays your most recent task logs through the same event parser. The second one is the one to trust —
+if a tool call carried a file path the parser could not read, doctor names the tool and the field,
+because that failure is otherwise silent (the task still reports `completed`, just with fewer tool
+details). Full trade-offs in §2.2 of the
 [configuration guide](https://github.com/wuruofan/agent-ex/blob/main/docs/user-guide/configuration.md).
 
 Full reference (every field, `{model:zen-free}`, the `[1m]` context-window trick, `path_dirs`,

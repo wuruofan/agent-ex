@@ -26,19 +26,24 @@ import { agentExHome } from "./paths.js";
 export const OPENCODE_VERSION = "1.19.6";
 
 /**
- * 已实测过事件格式**同构**的版本；doctor 用它判断「用户自己装的版本会不会解析不全」。
+ * 已实测过事件格式**同构**的版本。doctor 用它与执行器 `bin --version` 的输出比对，
+ * 提示「这个版本没实测过」；`src/opencode-audit.ts` 则从**历史任务日志**里找真实漂移证据。
  *
- * 自举路径恒等于 OPENCODE_VERSION，不需要提示；真正可能不校准的是用户自己装的那个。
+ * 自举路径恒等于 OPENCODE_VERSION，不需要提示；真正可能不校准的是用户自己装的那个
+ * （`executors.<name>.bin` 可以为任意路径，所以它可能被手工升级）。
+ *
  * 必须包含 OPENCODE_VERSION（`tests/bootstrap.test.ts` 钉住），否则会出现「装的 A、判据的 B」。
  *
- * ⚠️ **当前没有任何 src 代码消费这个常量**（只有 `tests/bootstrap.test.ts` 断言它含 VERSION）。
- * 也就是说「doctor 会提示未校准版本」这件事**尚未实现** —— 上面那句描述的是设计意图，不是现状。
- * 要给 doctor 接线时记得同步这条注释；在那之前别把它当成已有行为。
+ * ⚠️ 在册 ≠ 一定能跑，不在册 ≠ 一定坏：它只表示「这个版本的事件流我们拿真样本比对过」。
+ * 反过来说，**不在册时的告警是提示，不是拦截** —— 真正的证据来自日志审计
+ * （`opencode-audit.ts` 的 `scanTaskLogs`），两者在 doctor 里各报一条。
  *
  * 2.4.4 已按 bump 三步校准过（fixture：`tests/fixtures/opencode-events-2.4.4.jsonl`，
- * 包含 `input.path` 与 `error.{type,message}` 的真实形态），所以它在册。
+ * 包含 `input.path` 与 `error.{type,message}` 的真实形态）。
+ * 2.5.1 同样校准过（fixture：`opencode-events-2.5.1.jsonl`，覆盖 write / edit / shell / text；
+ * 实测路径字段仍是 `part.state.input.path`，与 2.4.4 同构）。
  */
-export const OPENCODE_CALIBRATED: readonly string[] = ["1.18.33", "1.19.6", "2.4.4"];
+export const OPENCODE_CALIBRATED: readonly string[] = ["1.18.33", "1.19.6", "2.4.4", "2.5.1"];
 
 /** 自举的安装根目录。与 AGENT_EX_HOME 同生命周期，不写全局环境。 */
 export function opencodeRuntimeDir(home: string = agentExHome()): string {

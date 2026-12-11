@@ -33,10 +33,13 @@ import { collectSkillIssues } from "./skill.js";
 import { workerPathDirs, which, TOOLCHAIN_BINS, buildAgentEnv } from "./agent-env.js";
 import {
   OPENCODE_VERSION,
+  OPENCODE_CALIBRATED,
   opencodeRuntimeDir,
   opencodeBinPath,
   readOpencodeRuntimeVersion,
 } from "./opencode-runtime.js";
+// 纯文本审计（不持 child_process）。文件遍历只用 fs，doctor 的静态依赖链可以承担。
+import { scanTaskLogs } from "./opencode-audit.js";
 
 export type Severity = "error" | "warn" | "info" | "ok";
 
@@ -389,7 +392,17 @@ export interface CompatProbeResultLike {
   reason?: string;
 }
 
-export async function doctor(opts: { home?: string; userHome?: string; send?: boolean; fetchImpl?: typeof fetch; delays?: number[]; probeImpl?: RunImpl; which?: (name: string) => string | null; resolveInPath?: (name: string, path: string) => string | null; compatProbe?: (input: { bin: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => Promise<CompatProbeResultLike> } = {}): Promise<DoctorReport> {
+/**
+ * `versionProbe`：执行器 `bin --version` 的注入点（缺省 = 动态 import 探测模块真跑一次）。
+ * 手写结构类型的原因同 `CompatProbeResultLike`：探测实现持 `child_process`，不进静态依赖链。
+ */
+export interface VersionProbeResultLike {
+  version: string | null;
+  reason?: string;
+  stderr?: string;
+}
+
+export async function doctor(opts: { home?: string; userHome?: string; send?: boolean; fetchImpl?: typeof fetch; delays?: number[]; probeImpl?: RunImpl; which?: (name: string) => string | null; resolveInPath?: (name: string, path: string) => string | null; compatProbe?: (input: { bin: string; env: NodeJS.ProcessEnv; timeoutMs: number }) => Promise<CompatProbeResultLike>; versionProbe?: (bin: string, timeoutMs: number) => Promise<VersionProbeResultLike> } = {}): Promise<DoctorReport> {
   /**
    * 体检（只读，不改任何东西）。
    *
@@ -852,6 +865,75 @@ export async function doctor(opts: { home?: string; userHome?: string; send?: bo
           severity: "ok",
           title: "opencode compat probe works",
           detail: `"${ocBin} run --help" responded for profile "${ocProfileName}"; each task probes it once at start (this check does not infer a version).`,
+        });
+      }
+    }
+
+    // ---- 6c-2. 版本校准：执行器 bin 的版本是否在册 ----
+    //
+    // 与上面那条分工明确：上面回答「探测跑不跑得起来」，这条回答「这个版本的事件流验过没有」。
+    // 两者都不足以单独定性 —— 真正硬的是 6c-3 的日志审计（有实证）。
+    //
+    // ⚠️ 不据此推断 v1/v2（spec §9.4）：`--version` 只用来比名单，适配模式仍由 `run --help` 决定。
+    // env 用 process.env：版本字符串与 worker 的 PATH/env 无关，而 `--version` 不读配置；
+    // 走 worker env 只会多一处可能失败的构造（那一步的失败已由上面的探测段报过）。
+    //
+    // 自举装的 bin **跳过**：6b 那条已经拿 `.version` 戳与 `OPENCODE_VERSION` 比对过，
+    // 而且戳能发现「装了 A、戳成 B」这种 spawn 看不出来的情况 ⇒ 再 spawn 一次只会多一条重复结论。
+    const isBootstrappedBin = ocBin.startsWith(opencodeRuntimeDir(home) + sep);
+    const vp = isBootstrappedBin
+      ? null
+      : await (
+          opts.versionProbe ??
+          ((bin: string, timeoutMs: number) => compat.probeVersion({ bin, timeoutMs, env: process.env }))
+        )(ocBin, compat.probeTimeoutMs(process.env));
+    if (vp !== null) {
+      if (vp.version === null) {
+        findings.push({
+          severity: "warn",
+          title: `"${ocBin} --version" did not answer`,
+          detail: `The bin answered \`run --help\` but did not report a version (${vp.reason ?? "unknown"}${vp.stderr ? `: ${vp.stderr.slice(0, 200)}` : ""}), so this build cannot tell whether its event parser matches the installed opencode. Tasks still run.`,
+          fix: `run "${ocBin} --version" in a shell; if the bin is a wrapper that swallows it, point executors.opencode.bin at the real binary`,
+        });
+      } else if (OPENCODE_CALIBRATED.includes(vp.version)) {
+        findings.push({
+          severity: "ok",
+          title: `opencode ${vp.version} is in the calibrated set`,
+          detail: `Event shapes for ${vp.version} were verified against real samples (calibrated: ${OPENCODE_CALIBRATED.join(", ")}).`,
+        });
+      } else {
+        findings.push({
+          severity: "warn",
+          title: `opencode ${vp.version} has not been calibrated`,
+          detail: `Installed: ${vp.version}. Calibrated versions: ${OPENCODE_CALIBRATED.join(", ")}. A version outside that list usually still works, but unknown events are dropped silently — task reports can lose tool details without any error. The log audit below is the hard evidence for whether it actually happens here.`,
+          fix: `run one task, then "agent-ex doctor" again: if the log audit reports unread tool calls, point executors.opencode.bin back at a calibrated build`,
+        });
+      }
+    }
+
+    // ---- 6c-3. 历史任务日志的漂移审计（实证，不是版本推测）----
+    //
+    // 只扫最近的日志（默认 20 个、单个最多 1 MiB），拿生产同一个 `parseEvent` 回放：
+    // 工具调用明明带了绝对路径、解析器却没取到 ⇒ 真的解析不全。它的表现只是报告里少几行
+    // 明细（不报错、不失败），所以只能靠回放发现。误报面与边界见 opencode-audit.ts 文件头。
+    const audit = scanTaskLogs(join(home, "logs"));
+    if (audit.logs > 0) {
+      if (audit.drifts.length > 0) {
+        const samples = audit.drifts
+          .slice(0, 3)
+          .map((d) => `tool "${d.tool}" passed a path in "${d.field}" (${d.count}x, bin: ${d.bin || "unknown"})`)
+          .join("; ");
+        findings.push({
+          severity: "warn",
+          title: "Task logs contain tool calls the event parser cannot read",
+          detail: `Scanned ${audit.logs} recent opencode task log(s) covering ${audit.toolUseEvents} tool calls: ${samples}. Those tasks still finished, but their file paths were dropped — files_changed and the tool details in those reports are incomplete.`,
+          fix: `this build's parser does not recognise that event shape; pin executors.opencode.bin to a calibrated build, and report the field name above so the parser can learn it`,
+        });
+      } else {
+        findings.push({
+          severity: "ok",
+          title: `Recent task logs parsed cleanly (${audit.logs} logs, ${audit.toolUseEvents} tool calls)`,
+          detail: `Scanned the most recent opencode logs under ${join(home, "logs")}: every tool call that carried a file path had it extracted.`,
         });
       }
     }
