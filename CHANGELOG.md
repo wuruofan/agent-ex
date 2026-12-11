@@ -3,6 +3,20 @@
 本文件记录 `agent-ex-mcp` 的版本历史。**每个版本号只发布一次**（npm 上已发布的版本不可变）。
 发布流程见 [`docs/release.md`](docs/release.md)。
 
+## 0.8.0（2026-12-11）
+
+**支持 opencode 2.x，并修掉「任务静默卡住」与「报错指错方向」两类问题。**
+2.x 默认跑在共享后台服务上：服务残留时 `opencode run` 以 137 退出、stdout 为空，任务悄悄死掉。现在按能力而非版本号适配，1.x 与 2.x 同一套配置都能跑。
+
+- **opencode 2.x 兼容**：每个任务探一次 `bin run --help`，找得到 `--standalone` 就加上（1.19.6 把 help 写到 stderr、2.4.4 写到 stdout，两条流都读）。新增 `executors.<name>.compat`（`auto` / `v1` / `v2`，默认 `auto`）与 `AGENT_EX_OPENCODE_COMPAT`；显式钉住时跳过探测，留给包了 opencode 的 wrapper 脚本。探测答不出来就判任务失败，不猜方向。
+- **盯 opencode 自己的日志**：配额与运行时错误只写日志、不进 stdout，旧实现下任务会一直停在 `running` 等全局超时（实测静默 1932 秒）。现在「报错后转静默」按挂死处理：杀掉 agent、用厂商原文落 `failed`，配额告警照发。
+- **配额告警卡写明多久恢复**：厂商在免费额度耗尽时会给 `retryAfterMs`（12-09 样本 13.2 小时），旧卡只显示状态码且写着「retrying now」——runner 从不重试这个错误。现在卡上是 type + status + 冷却时长，任务 `error` 里也带同样事实。
+- **quota 问题不再被误诊成兼容问题**：2.x 用扁平的 `error.status`（429 不在 `error.data` 下），旧实现把「免费额度耗尽」说成「这个 bin 可能是 1.x，它不接受 --standalone」。现在只在 worker 自己没解释时才补兼容上下文。
+- **修 2.x 上的两处误报**：`files_changed` 在 2.4.4 上恒为空（2.x 把工具参数压到 `part.state.input.path`，旧解析只认 `filePath` / `file_path`）；`doctor` 误报「model liveness could not be verified」（探测带了 2.x 不接受的 provider 参数）。两处都用真 2.4.4 样本钉住。
+- **`skill` 能发现「版本号没变但内容变了」**：旧实现只比版本号，重新构建过的同名版本会被判成已是最新，`doctor` / `skill status` / `skill install` 三个面一起说谎。改为比内容哈希：`status` 说 `content changed — reinstall`，`install` 打印 `refreshed`。
+- **装了 Codex 时 `init` 额外打印 TOML 片段**：Codex 读 `config.toml`，JSON 片段它不认；手抄还会丢掉 approval 设置，导致每次工具调用都要确认。检测 `~/.codex`（或 `CODEX_HOME`）。
+- **平台**：macOS arm64 本地全量验证；Linux x64 已进 CI，含真 opencode 1.x / 2.x 二进制契约；Windows 仍不支持。其它 POSIX 目标未验证。
+
 ## 0.7.0（2026-11-30）
 
 **机器上没有任何 agent CLI 时，`init` 不再直接退出，而是可以下载一份 opencode。**
