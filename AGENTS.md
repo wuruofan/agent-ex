@@ -52,7 +52,7 @@
 - `.github/workflows/ci.yml` — 唯一的持续验证面（Linux）。本机是 macOS，没有它就只有「单机验证」
 - `docs/` — 文档（分工见「落点地图」）
 - `skills/agent-ex-dispatch/` — dispatch skill（**随 npm 包分发**；开发时用 `./scripts/install-skill.sh` 软链）
-- `connector/` — WorkBuddy Connector 市场上架包（meta / mcp.json / icon / skill 软链；**不进 npm 包**，提交流程见 `connector/README.md`，**打包命令、受阻滞留现状与复原步骤见 `docs/connector-status.md`**）
+- `connector/` — WorkBuddy Connector 市场上架包（meta / mcp.json / icon / skill 软链；**不进 npm 包**）。**已停更**：个体主体无法创建连接器资产，因此**不随发版同步版本号、也不在发版流程里**；将来拿到企业主体要提交时，按 [`docs/connector-status.md`](docs/connector-status.md) 的「复原」一节重新对齐版本号并打包
 
 ## 落点地图（别把东西写错地方）
 
@@ -80,7 +80,7 @@
 | 目录 | 放什么 |
 | :--- | :--- |
 | `dist/` | **只有 tsc 的编译产物**。它也在 `package.json` 的 `files` 白名单里 ⇒ 任何 tarball / zip 放进去都会被打进下一个 npm 包（实测 99 文件 / 653.9 kB vs 正常的 91 文件 / 260.8 kB）。`tests/connector-package.test.ts`「发布产物落点」钉住 |
-| `artifacts/` | 发布与上传用的包：`artifacts/agent-ex-mcp-<v>.tgz`、`artifacts/workbuddy/agent-ex-connector-<v>.zip`。已 gitignore；命令见 [`docs/release.md`](docs/release.md) ⑥ |
+| `artifacts/` | 发布与上传用的包：`artifacts/agent-ex-mcp-<v>.tgz`。已 gitignore；命令见 [`docs/release.md`](docs/release.md) ⑥。连接器 zip（`artifacts/workbuddy/`）只在企业主体复原提交时产生，见 [`docs/connector-status.md`](docs/connector-status.md) §3 |
 
 ### 改动连带（改已有内容时）
 
@@ -95,7 +95,7 @@
 | `executors.<name>.compat`（opencode 适配模式） | `config.example.json`、`docs/user-guide/configuration.md` §2.2、README×2 配置字段表、`src/cli.ts` 与 `src/config-cmd.ts` 的白名单文案（`executors.<name>.compat` 逐字出现）、`docs/specs/2026-12-03-opencode-version-detection.md` §4（API 形态） |
 | 品牌名（`BRAND`） | `config.example.json`、README（`tests/config.test.ts` 钉住——README 里必须出现 `"keyword": "agent-ex"`） |
 | MCP Registry 元数据 | `server.json` 的两个 `version` 与 `package.json` 同版本、`name` 与 `mcpName` 逐字一致、`packages[0].identifier` 是 npm 包名；发版时手动 bump 并走 Registry 收录（见 [`docs/release.md`](docs/release.md)）；`tests/config.test.ts` 钉住 |
-| 版本号 bump | WorkBuddy Connector 上架包 `connector/` 也要同步：`connector-meta.json` 的 `version` + `mcp.json` 的 `args`（`agent-ex-mcp@<version>`）；`tests/connector-package.test.ts` 钉住。改了上架包内容需**重新提交审核** |
+| 版本号 bump | **不含 `connector/`**：上架包已停更（个体主体无法提交），`tests/connector-package.test.ts` 也不再要求它与 `package.json` 同版本。将来要提交时按 [`docs/connector-status.md`](docs/connector-status.md) §3② 重新对齐 |
 | 用户可见文案 | README 对应章节 + `docs/README.zh-CN.md` 对应章节 + `docs/user-guide/` 相关篇 |
 | README（英文） | 中文版章节一一对应；深度内容只写 `docs/user-guide/`，README 只给摘要 + 链接 |
 | 宿主表（`src/skill.ts` 的 `SKILL_HOSTS`） | README×2 的宿主名、`src/skill-cmd.ts` 的 `USAGE`（自动生成，别手抄）。目录与「在场判据」对着 `npx skills`（vercel-labs/skills）核，别凭印象写 |

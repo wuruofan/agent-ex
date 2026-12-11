@@ -131,15 +131,9 @@ node scripts/release-notes.mjs "$V" > /tmp/release-notes.md   # 从 CHANGELOG �
 gh release create "v$V" --verify-tag --title "$V" --notes-file /tmp/release-notes.md
 ```
 
-**⑬ 更新 Connector 包并提交市场审核**（只在这次发版改了 `connector/` 或 SKILL.md 行为时做）
-
-顺序**必须是**：npm 已发布 → 改 `connector/mcp.json` 的 `agent-ex-mcp@$V` + `connector-meta.json` 的 `version` → 打包 → 提交审核。
-
-打包命令（`connector/skills/` 是软链，**必须先实体化**，否则 zip 里是断链）与「当前为何未提交」记在
-[`docs/connector-status.md`](connector-status.md)；成品落 `artifacts/workbuddy/`，不留在仓库根目录、也不放 `dist/`。
-
-> 反序会让市场里的 AI 照着 `SKILL.md` 跑一条挂在旧版上的命令（`init --yes` 是 0.7.0 才有的；
-> 旧版会忽略它并退化成交互式、在宿主里挂住）。实测数据见 `connector/README.md`「发布顺序」。
+> **Connector 上架包不在发版流程里**：`connector/` 已停更，不随版本号同步。原因是个体主体无法创建连接器
+> 资产（原文见 [`docs/connector-status.md`](connector-status.md) §1）。将来拿到企业主体要提交时，照那份
+> 文档的「复原」一节走 —— 重新对齐版本号、打包、提交审核都在那里，不依赖本文的 `$V`。
 
 ## 2. 发版后核验（三件套）
 

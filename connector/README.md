@@ -67,17 +67,17 @@
 | 0.6.0 | `init --yes` | 10s 未退出（flag 被忽略） |
 | 0.7.0 | `init --yes` | exit 0，76ms |
 
-## 版本与打包
+## 版本与打包（已停更，只在复原时用）
 
-发新版时三处必须同步（`tests/connector-package.test.ts` 会拦漏改）：
+**本包不随发版更新版本号** —— 个体主体无法创建连接器资产，`connector/` 已从发版流程摘除
+（见 [`../docs/connector-status.md`](../docs/connector-status.md) §5）。包内 pin 的版本停在 `0.8.0`。
 
-```
-package.json version  →  connector-meta.json 的 version
-                      →  mcp.json 的 args: "agent-ex-mcp@<version>"
-```
+真要提交时（拿到企业主体后），两件事都按那份文档做：
 
-打包：**命令只有一处**，见 [`../docs/connector-status.md`](../docs/connector-status.md) §③ —— `cp -RL` 实体化
-`skills/` 软链，产物落 `artifacts/workbuddy/`（`artifacts/` 已在 `.gitignore` 中）。
+- **对齐版本**：`connector-meta.json` 的 `version` 与 `mcp.json` 的 `agent-ex-mcp@<version>` 改成**当前 npm 上已发布的版本**。
+  `tests/connector-package.test.ts` 只保证这两处不互相矛盾，**不会**替你发现它们对不上 npm。
+- **打包**：**命令只有一处**，见 [`../docs/connector-status.md`](../docs/connector-status.md) §③ —— `cp -RL` 实体化
+  `skills/` 软链，产物落 `artifacts/workbuddy/`（`artifacts/` 已在 `.gitignore` 中）。
 
 > 别从 `connector/` 里直接把当前目录打成一个包：它会把本文件 `README.md` 也带上（`unzip -l` 从 9 条变
 > 10 条），输出还落在仓库根；而且软链一旦是断的，它不会报错，只会安静地打出一个**空 `skills/` 目录**，

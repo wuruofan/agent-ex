@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 
 // 按 WorkBuddy 开放平台的 Connector 规范钉住上架包：
 // https://open.workbuddy.cn/docs/connector
-// 这些断言的意义是「提交审核前不会再因为手滑丢字段/忘同步版本被打回」。
+// 该包已**停更**（个人主体无法创建连接器资产，见 docs/connector-status.md）⇒ 不再随发版同步版本号。
+// 这些断言只保证「将来真要提交时，包里不会缺字段、也不会自相矛盾」。
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const connectorDir = join(repoRoot, "connector");
 
@@ -44,9 +45,11 @@ describe("connector 上架包（WorkBuddy Connector 规范）", () => {
     }
   });
 
-  it("版本与 package.json 同步（漏改会被平台当成旧版）", () => {
-    expect(meta.version).toBe(pkg.version);
-    expect(mcp.mcpServers["agent-ex"].args).toContain(`agent-ex-mcp@${pkg.version}`);
+  it("包内版本自洽（connector-meta 与 mcp.json 的 pin 不能互相矛盾）", () => {
+    // 不再与 package.json 比：connector/ 已停更。提交前必须按
+    // docs/connector-status.md §3② 重新对齐到「已发布到 npm 的版本」。
+    const pinned = mcp.mcpServers["agent-ex"].args.find((a: string) => a.startsWith("agent-ex-mcp@"));
+    expect(pinned, "mcp.json 的 args 必须钉一个确切版本").toBe(`agent-ex-mcp@${meta.version}`);
   });
 
   it("mcp.json 只配一个 stdio server，且用托管 Node 运行时", () => {

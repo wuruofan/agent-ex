@@ -38,7 +38,8 @@
 **① 认证明细**：<https://open.workbuddy.cn> 入驻 → 企业主体资质认证（企业主体还要选 1–5 个服务类目）。
 
 **② 确认版本号对齐**：`connector/connector-meta.json` 的 `version` 与 `connector/mcp.json` 的
-`agent-ex-mcp@<version>` 必须等于**已经发布到 npm 的版本**。`tests/connector-package.test.ts` 会钉住这一点。
+`agent-ex-mcp@<version>` 必须等于**已经发布到 npm 的版本**。这一步现在得靠人做——`connector/` 已从发版流程摘除
+（见 §5），`tests/connector-package.test.ts` 只校验包内两处版本自洽，不再拿 `package.json` 比。
 
 **③ 打提交包**（`connector/skills/` 是软链，`cp -RL` 那步不能省，否则 zip 里是断链）：
 
@@ -69,12 +70,12 @@ zen 免费池会把 prompt 与读到的文件发往 `opencode.ai`。第三条建
 「保持简洁」，审核方**可能**要求精简。若要降低风险，可给市场版做一个只保留「何时派单 + 派发流程 + 验收闸门」
 的短版 SKILL.md，细则留在 references 按需读。
 
-## 5. 每次发版的联动
+## 5. 与发版流程的关系：已摘除
 
-`connector/` 的版本号跟 npm 包版本绑定：
+`connector/` **不在发版流程里**（`docs/release.md` 没有对应步骤），版本号也不再随 `npm version` 同步。
+代价是包里 pin 的版本停在停更那一刻（当前 `0.8.0`），所以**复原提交前必须重新对齐**（§3②）：
 
-- 发版 bump 时改 `connector/connector-meta.json` 的 `version` + `connector/mcp.json` 的
-  `agent-ex-mcp@<version>`（与 `package.json` / `server.json` 同一次提交）；
-- 改了上架包内容（含 SKILL.md 行为）⇒ 审核通过后要**重新提交审核**；
-- 顺序硬约束：**先发 npm，再改 connector**。反了会让市场里的 AI 跑一条挂在旧版上的命令
-  （`init --yes` 是 0.7.0 才有的，0.6.0 会退化成交互式并在宿主里挂住）。
+- 把 `connector-meta.json` 的 `version` 与 `mcp.json` 的 `agent-ex-mcp@<version>` 改成**当前已发布到 npm 的版本**；
+- 顺序硬约束不变：**先发 npm，再改 connector，最后提交审核**。反了会让市场里的 AI 跑一条挂在旧版上的命令
+  （`init --yes` 是 0.7.0 才有的，0.6.0 会退化成交互式并在宿主里挂住）；
+- 改了上架包内容（含 SKILL.md 行为）⇒ 审核通过后要**重新提交审核**。
